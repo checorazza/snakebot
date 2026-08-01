@@ -1,0 +1,8 @@
+.env
+logs/
+
+# pycache
+__pycache__/
+history/__pycache__/
+client/__pycache__/
+bot/__pycache__/
