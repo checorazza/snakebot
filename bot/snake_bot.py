@@ -1,0 +1,75 @@
+"""Ties the websocket protocol to Snake-specific game logic."""
+from __future__ import annotations
+
+import logging
+from typing import Callable
+
+from bot.strategy import Strategy
+from client.protocol import Action, Event
+from client.websocket_client import WebSocketClient
+from game.state import TurnState
+from history.game_history import GameHistory
+
+logger = logging.getLogger(__name__)
+
+# Fires for `your_turn`/`game_over`, after they're handled -- lets an
+# observer (e.g. a GUI) watch the games being played without the bot
+# knowing anything about how they're displayed.
+UpdateHook = Callable[[str, dict], None]
+
+_RENDERABLE_EVENTS = (Event.YOUR_TURN, Event.GAME_OVER)
+
+
+class SnakeBot:
+    def __init__(
+        self,
+        strategy: Strategy,
+        history: GameHistory | None = None,
+        on_update: UpdateHook | None = None,
+    ):
+        self._strategy = strategy
+        self._history = history or GameHistory()
+        self._on_update = on_update
+        self._client: WebSocketClient | None = None
+
+    def bind(self, client: WebSocketClient) -> None:
+        self._client = client
+
+    async def handle_event(self, event: str, data: dict) -> None:
+        if event == Event.CHALLENGE:
+            await self._on_challenge(data)
+        elif event == Event.YOUR_TURN:
+            await self._on_your_turn(data)
+        elif event == Event.GAME_OVER:
+            await self._on_game_over(data)
+        elif event == Event.ERROR:
+            logger.warning("server error: %s", data)
+        # list_users is informational only; nothing to react to yet.
+
+        if self._on_update and event in _RENDERABLE_EVENTS:
+            self._on_update(event, data)
+
+    async def _on_challenge(self, data: dict) -> None:
+        await self._client.send(
+            Action.ACCEPT_CHALLENGE, {"challenge_id": data["challenge_id"]}
+        )
+
+    async def _on_your_turn(self, data: dict) -> None:
+        state = TurnState.from_event_data(data)
+        self._history.log_event(state.game_id, {"event": Event.YOUR_TURN, "data": data})
+
+        direction = self._strategy.choose_direction(state)
+        move = {
+            "game_id": state.game_id,
+            "turn_token": state.turn_token,
+            "direction": direction.value,
+        }
+        self._history.log_action(state.game_id, {"action": Action.MOVE, "data": move})
+        await self._client.send(Action.MOVE, move)
+
+    async def _on_game_over(self, data: dict) -> None:
+        game_id = data.get("game_id")
+        if not game_id:
+            return
+        self._history.log_event(game_id, {"event": Event.GAME_OVER, "data": data})
+        self._history.write(game_id)
