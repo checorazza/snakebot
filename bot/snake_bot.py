@@ -72,4 +72,9 @@ class SnakeBot:
         if not game_id:
             return
         self._history.log_event(game_id, {"event": Event.GAME_OVER, "data": data})
-        self._history.write(game_id)
+        self._history.write(
+            game_id,
+            player_1=data.get("player_1", "?"),
+            player_2=data.get("player_2", "?"),
+            winner=data.get("winner"),
+        )
