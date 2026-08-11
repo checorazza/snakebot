@@ -97,7 +97,10 @@ class GreedyStrategy(Strategy):
 
         target = _best_food_target(board, me.head, opponent.head if opponent else None, blocked)
         if target is None:
-            return random.choice(roomy)
+            # nothing worth chasing right now -- head for open space so
+            # we're well positioned whenever the next food actually spawns,
+            # instead of wandering in a random direction
+            return max(roomy, key=lambda d: board.reachable_area(step(me.head, d), blocked))
 
         return min(roomy, key=lambda d: _manhattan(step(me.head, d), target))
 
@@ -149,7 +152,10 @@ class TrapDetectionStrategy(Strategy):
 
         target = _best_food_target(board, me.head, opponent.head if opponent else None, blocked)
         if target is None:
-            return random.choice(open_directions)
+            # nothing worth chasing right now -- head for open space so
+            # we're well positioned whenever the next food actually spawns,
+            # instead of wandering in a random direction
+            return max(open_directions, key=lambda d: board.reachable_area(step(me.head, d), blocked))
 
         return min(open_directions, key=lambda d: _manhattan(step(me.head, d), target))
 
@@ -223,7 +229,10 @@ class LookaheadStrategy(Strategy):
 
         target = _best_food_target(board, me.head, opponent.head if opponent else None, blocked)
         if target is None:
-            return random.choice(candidates)
+            # nothing worth chasing right now -- head for open space so
+            # we're well positioned whenever the next food actually spawns,
+            # instead of wandering in a random direction
+            return max(candidates, key=lambda d: board.reachable_area(step(me.head, d), blocked))
 
         return min(candidates, key=lambda d: _manhattan(step(me.head, d), target))
 
