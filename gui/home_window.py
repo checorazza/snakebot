@@ -11,7 +11,7 @@ class HomeWindow:
         self,
         status_text: str,
         can_connect: bool,
-        on_connect: Callable[[], None],
+        on_connect: Callable[[bool], None],
         on_replay: Callable[[], None],
     ):
         self._on_connect = on_connect
@@ -27,6 +27,11 @@ class HomeWindow:
             padx=32, pady=(0, 20)
         )
 
+        self._gui_enabled_var = tk.BooleanVar(value=True)
+        tk.Checkbutton(
+            self._root, text="Show live game window", variable=self._gui_enabled_var
+        ).pack(padx=32, pady=(0, 12))
+
         connect_button = tk.Button(
             self._root, text="Connect bot", width=24, command=self._connect
         )
@@ -39,8 +44,9 @@ class HomeWindow:
         ).pack(padx=32, pady=(4, 24))
 
     def _connect(self) -> None:
+        gui_enabled = self._gui_enabled_var.get()
         self._root.destroy()
-        self._on_connect()
+        self._on_connect(gui_enabled)
 
     def _replay(self) -> None:
         self._root.destroy()
