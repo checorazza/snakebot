@@ -1,7 +1,8 @@
-"""Entry point: `python main.py <YOUR_BOT_TOKEN>`.
+"""Entry point: `python main.py [YOUR_BOT_TOKEN]`.
 
-Opens a live GUI window rendering each game as it's played. Falls back to
-running headless (just logs) if no display is available.
+Opens a home screen to choose between connecting the bot live or replaying
+a saved match -- it no longer connects automatically on startup. Falls
+back to connecting immediately (no home screen) if no display is available.
 """
 from __future__ import annotations
 
@@ -24,11 +25,49 @@ def main() -> None:
 
     try:
         config = BotConfig.load(sys.argv)
-    except ValueError as e:
-        print(e)
+    except ValueError:
+        config = None
+
+    home = _try_open_home_window(config)
+    if home is not None:
+        home.run()
         return
 
-    window = _try_open_live_window()
+    # No display: the home screen's buttons can't be clicked, so there's
+    # nothing to choose between -- fall back to connecting right away.
+    if config is None:
+        print("no auth token found: pass it as `python main.py <TOKEN>` or set BOT_TOKEN in a .env file")
+        return
+    _connect(config, window=_try_open_live_window())
+
+
+def _try_open_home_window(config: BotConfig | None):
+    if config is not None:
+        status_text = f"Ready to connect."
+    else:
+        status_text = "No token found. Set BOT_TOKEN in a .env file."
+
+    def on_connect() -> None:
+        _connect(config, window=_try_open_live_window())
+
+    def on_replay() -> None:
+        from gui.log_picker import LogPicker
+        from gui.replay_window import ReplayWindow
+
+        LogPicker(on_select=lambda log_path: ReplayWindow(log_path).run()).run()
+
+    try:
+        from gui.home_window import HomeWindow
+
+        return HomeWindow(
+            status_text, can_connect=config is not None, on_connect=on_connect, on_replay=on_replay
+        )
+    except Exception:
+        logger.warning("GUI unavailable, running headless", exc_info=True)
+        return None
+
+
+def _connect(config: BotConfig, window) -> None:
     on_update = None
     if window is not None:
         from gui.live_window import BoardUpdate
