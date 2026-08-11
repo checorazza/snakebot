@@ -47,8 +47,9 @@ def _try_open_home_window(config: BotConfig | None):
     else:
         status_text = "No token found. Set BOT_TOKEN in a .env file."
 
-    def on_connect() -> None:
-        _connect(config, window=_try_open_live_window())
+    def on_connect(gui_enabled: bool) -> None:
+        window = _try_open_live_window() if gui_enabled else None
+        _connect(config, window=window)
 
     def on_replay() -> None:
         from gui.log_picker import LogPicker
