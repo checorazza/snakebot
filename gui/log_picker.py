@@ -43,7 +43,7 @@ class LogPicker:
     def _describe(log_path: Path) -> str:
         info = summarize(log_path)
         winner = info["winner"] or "unfinished"
-        short_id = log_path.stem.removeprefix("game_")[:8]
+        short_id = log_path.stem[-8:]  # trailing game-id fragment, whatever the filename scheme
         return (
             f"{short_id}  |  {info['player_1']} {info['score_1']}"
             f" vs {info['player_2']} {info['score_2']}"
