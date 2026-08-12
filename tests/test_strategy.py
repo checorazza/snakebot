@@ -233,6 +233,38 @@ class GreedyStrategyTest(unittest.TestCase):
 
         self.assertEqual(direction, Direction.DOWN)  # toward the only reachable food, at (4, 4)
 
+    def test_food_exists_but_none_of_it_is_reachable(self):
+        # The only food is sealed in a fully walled 3x3 box; our own body
+        # forms those walls, so it's simultaneously "food exists" and "none
+        # of it is in reachable_food" -- distinct from the sealed-1x1-corner
+        # case above, which still leaves other, reachable food on the board.
+        rows = [
+            "  aaa  ",
+            "  a*a  ",
+            "  aaa  ",
+            "       ",
+            "   A   ",
+        ]
+        board = Board.parse("\n".join("|" + r + "|" for r in rows))
+        state = TurnState(
+            game_id="g_1", turn_token="t_1", board=board, side="A", score_1=0, score_2=0
+        )
+
+        direction = GreedyStrategy().choose_direction(state)
+
+        self.assertIn(direction, list(Direction))
+
+    def test_boxed_in_on_all_four_sides_falls_back_without_raising(self):
+        rows = [" a ", "aAa", " a "]
+        board = Board.parse("\n".join("|" + r + "|" for r in rows))
+        state = TurnState(
+            game_id="g_1", turn_token="t_1", board=board, side="A", score_1=0, score_2=0
+        )
+
+        direction = GreedyStrategy().choose_direction(state)
+
+        self.assertIn(direction, list(Direction))
+
     def test_no_own_snake_on_board_falls_back_without_raising(self):
         board = Board.parse(_row(""))
         state = TurnState(
@@ -349,6 +381,32 @@ class TrapDetectionStrategyTest(unittest.TestCase):
         direction = TrapDetectionStrategy().choose_direction(state)
 
         self.assertEqual(direction, Direction.DOWN)
+
+    def test_boxed_in_on_all_four_sides_falls_back_without_raising(self):
+        rows = [" a ", "aAa", " a "]
+        board = Board.parse("\n".join("|" + r + "|" for r in rows))
+        state = TurnState(
+            game_id="g_1", turn_token="t_1", board=board, side="A", score_1=0, score_2=0
+        )
+
+        direction = TrapDetectionStrategy().choose_direction(state)
+
+        self.assertIn(direction, list(Direction))
+
+    def test_with_no_food_and_multiple_open_directions_does_not_raise(self):
+        # Wide open board, no food, no walls: every direction is both safe
+        # and (trivially) not cut off from the rest of the board, so this
+        # exercises the "no food -- pick the roomiest open direction"
+        # fallback with more than one candidate tied at the full open area.
+        rows = ["     ", "     ", "  A  ", "     ", "     "]
+        board = Board.parse("\n".join("|" + r + "|" for r in rows))
+        state = TurnState(
+            game_id="g_1", turn_token="t_1", board=board, side="A", score_1=0, score_2=0
+        )
+
+        direction = TrapDetectionStrategy().choose_direction(state)
+
+        self.assertIn(direction, list(Direction))
 
     def test_no_own_snake_on_board_falls_back_without_raising(self):
         board = Board.parse(_row(""))
@@ -477,6 +535,17 @@ class LookaheadStrategyTest(unittest.TestCase):
 
         self.assertEqual(direction, Direction.RIGHT)
 
+    def test_boxed_in_on_all_four_sides_falls_back_without_raising(self):
+        rows = [" a ", "aAa", " a "]
+        board = Board.parse("\n".join("|" + r + "|" for r in rows))
+        state = TurnState(
+            game_id="g_1", turn_token="t_1", board=board, side="A", score_1=0, score_2=0
+        )
+
+        direction = LookaheadStrategy().choose_direction(state)
+
+        self.assertIn(direction, list(Direction))
+
     def test_no_own_snake_on_board_falls_back_without_raising(self):
         board = Board.parse(_row(""))
         state = TurnState(
@@ -578,6 +647,17 @@ class MonteCarloStrategyTest(unittest.TestCase):
         ).choose_direction(state)
 
         self.assertNotEqual(direction, Direction.UP, "would crash into our own body at (13, 11)")
+
+    def test_boxed_in_on_all_four_sides_falls_back_without_raising(self):
+        rows = [" a ", "aAa", " a "]
+        board = Board.parse("\n".join("|" + r + "|" for r in rows))
+        state = TurnState(
+            game_id="g_1", turn_token="t_1", board=board, side="A", score_1=0, score_2=0
+        )
+
+        direction = MonteCarloStrategy(simulations_per_move=5, rng=random.Random(0)).choose_direction(state)
+
+        self.assertIn(direction, list(Direction))
 
     def test_no_own_snake_on_board_falls_back_without_raising(self):
         board = Board.parse(_row(""))
