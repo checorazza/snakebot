@@ -1,0 +1,31 @@
+[run]
+source = .
+omit =
+    .venv/*
+    tests/*
+
+    # Tkinter window classes: each one instantiates a real tk.Tk() root,
+    # which needs a display. CI (.github/workflows/tests.yml) runs on
+    # ubuntu-latest with none, so any test that built one would fail there.
+    # The pure logic that *can* run headless has already been pulled out
+    # of these into gui/status.py and gui/replay_data.py, which are
+    # unit-tested and counted normally; the windows themselves were
+    # verified manually (see conversation history) by actually opening
+    # them and checking rendered output against real match logs.
+    gui/board_canvas.py
+    gui/home_window.py
+    gui/live_window.py
+    gui/log_picker.py
+    gui/replay_window.py
+
+    # Thin entry-point scripts: argument parsing and wiring real
+    # dependencies together (a live websocket connection, an actual GUI
+    # or its headless fallback). Nothing here is meaningfully unit-testable
+    # without reimplementing an integration test of the whole app; verified
+    # by actually running them instead.
+    main.py
+    view_log.py
+
+[report]
+precision = 1
+show_missing = True
