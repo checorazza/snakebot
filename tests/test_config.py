@@ -1,7 +1,7 @@
 import unittest
 from unittest import mock
 
-from config import BotConfig, DEFAULT_SERVER_URI
+from config import BotConfig, DEFAULT_OUR_USERNAMES, DEFAULT_SERVER_URI
 
 
 class BotConfigTest(unittest.TestCase):
@@ -25,6 +25,31 @@ class BotConfigTest(unittest.TestCase):
     def test_websocket_url_includes_token(self):
         config = BotConfig(token="abc", server_uri=DEFAULT_SERVER_URI)
         self.assertEqual(config.websocket_url, f"{DEFAULT_SERVER_URI}?token=abc")
+
+    def test_our_usernames_defaults_to_the_builtin_list_without_env_var(self):
+        config = BotConfig(token="abc")
+        self.assertEqual(config.our_usernames, frozenset(DEFAULT_OUR_USERNAMES))
+
+    def test_our_usernames_defaults_when_env_var_is_unset(self):
+        with mock.patch("config.load_dotenv"), mock.patch.dict(
+            "os.environ", {"BOT_TOKEN": "t"}, clear=True
+        ):
+            config = BotConfig.load(["main.py"])
+        self.assertEqual(config.our_usernames, frozenset(DEFAULT_OUR_USERNAMES))
+
+    def test_our_usernames_parses_a_comma_separated_env_var(self):
+        with mock.patch("config.load_dotenv"), mock.patch.dict(
+            "os.environ", {"BOT_TOKEN": "t", "OUR_USERNAMES": " alice , bob ,"}, clear=True
+        ):
+            config = BotConfig.load(["main.py"])
+        self.assertEqual(config.our_usernames, frozenset({"alice", "bob"}))
+
+    def test_our_usernames_falls_back_to_default_when_env_var_is_blank(self):
+        with mock.patch("config.load_dotenv"), mock.patch.dict(
+            "os.environ", {"BOT_TOKEN": "t", "OUR_USERNAMES": " , ,"}, clear=True
+        ):
+            config = BotConfig.load(["main.py"])
+        self.assertEqual(config.our_usernames, frozenset(DEFAULT_OUR_USERNAMES))
 
 
 if __name__ == "__main__":
