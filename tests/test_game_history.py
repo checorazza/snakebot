@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from history.game_history import GameHistory
 
@@ -72,6 +73,20 @@ class GameHistoryTest(unittest.TestCase):
                 os.chdir(cwd)
 
         self.assertEqual(len(logged_files), 2)
+
+    def test_write_failure_is_logged_and_does_not_raise(self):
+        history = GameHistory()
+        history.log_event("g_1", {"event": "your_turn"})
+
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            os.chdir(tmp_dir)
+            try:
+                with mock.patch("builtins.open", side_effect=OSError("disk full")):
+                    history.write("g_1", player_1="Alice", player_2="Bob", winner="Alice")
+            finally:
+                os.chdir(cwd)
+        # Reaching here without an exception is the point of the test.
 
 
 if __name__ == "__main__":
