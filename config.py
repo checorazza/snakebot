@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from dotenv import load_dotenv
 
-DEFAULT_SERVER_URI = "wss://codechallenge-server.up.railway.app:443/ws"
+DEFAULT_SERVER_URI = "wss://server.codechallenge.net.ar/ws"
 
 
 @dataclass(frozen=True)
