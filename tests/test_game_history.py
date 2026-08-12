@@ -17,7 +17,7 @@ class GameHistoryTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             os.chdir(tmp_dir)
             try:
-                history.write("g_1", player_1="Alice", player_2="Bob", winner="Alice")
+                history.write("g_1", player_1="Alice", player_2="Bob", winner="mibot")
                 logged_files = os.listdir("logs")
                 with open(os.path.join("logs", logged_files[0])) as f:
                     lines = f.read().splitlines()
@@ -36,13 +36,13 @@ class GameHistoryTest(unittest.TestCase):
             os.chdir(tmp_dir)
             try:
                 history.write("abcdefgh-1234", player_1="Alice", player_2="Bob", winner="Alice")
-                logged_files = os.listdir("logs")
+                logged_files = os.listdir(os.path.join("logs", "training data"))
             finally:
                 os.chdir(cwd)
 
         self.assertEqual(logged_files, ["game_Alice_vs_Bob_winner-Alice_abcdefgh.log"])
 
-    def test_filename_sanitizes_unsafe_characters_and_handles_missing_winner(self):
+    def test_filename_sanitizes_unsafe_characters(self):
         history = GameHistory()
         history.log_event("abcdefgh-1234", {"event": "your_turn"})
 
@@ -50,12 +50,35 @@ class GameHistoryTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             os.chdir(tmp_dir)
             try:
-                history.write("abcdefgh-1234", player_1="Weird/Name:1", player_2="Bob Two", winner=None)
+                history.write(
+                    "abcdefgh-1234",
+                    player_1="Weird/Name:1",
+                    player_2="Bob Two",
+                    winner="mibot",
+                )
                 logged_files = os.listdir("logs")
             finally:
                 os.chdir(cwd)
 
-        self.assertEqual(logged_files, ["game_Weird_Name_1_vs_Bob_Two_winner-unknown_abcdefgh.log"])
+        self.assertEqual(
+            logged_files,
+            ["game_Weird_Name_1_vs_Bob_Two_winner-mibot_abcdefgh.log"],
+        )
+
+    def test_missing_winner_is_labeled_unknown(self):
+        history = GameHistory()
+        history.log_event("abcdefgh-1234", {"event": "your_turn"})
+
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            os.chdir(tmp_dir)
+            try:
+                history.write("abcdefgh-1234", player_1="Alice", player_2="Bob", winner=None)
+                logged_files = os.listdir(os.path.join("logs", "training data"))
+            finally:
+                os.chdir(cwd)
+
+        self.assertEqual(logged_files, ["game_Alice_vs_Bob_winner-unknown_abcdefgh.log"])
 
     def test_rematch_between_the_same_players_does_not_overwrite_the_previous_log(self):
         history = GameHistory()
@@ -66,8 +89,8 @@ class GameHistoryTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             os.chdir(tmp_dir)
             try:
-                history.write("first-game-id", player_1="Alice", player_2="Bob", winner="Alice")
-                history.write("second-game-id", player_1="Alice", player_2="Bob", winner="Alice")
+                history.write("first-game-id", player_1="Alice", player_2="Bob", winner="mibot")
+                history.write("second-game-id", player_1="Alice", player_2="Bob", winner="mibot")
                 logged_files = sorted(os.listdir("logs"))
             finally:
                 os.chdir(cwd)
@@ -83,10 +106,58 @@ class GameHistoryTest(unittest.TestCase):
             os.chdir(tmp_dir)
             try:
                 with mock.patch("builtins.open", side_effect=OSError("disk full")):
-                    history.write("g_1", player_1="Alice", player_2="Bob", winner="Alice")
+                    history.write("g_1", player_1="Alice", player_2="Bob", winner="mibot")
             finally:
                 os.chdir(cwd)
         # Reaching here without an exception is the point of the test.
+
+    def test_a_win_for_one_of_our_usernames_is_saved_directly_in_logs(self):
+        for our_name in ("mibot", "mibotdos"):
+            with self.subTest(winner=our_name):
+                history = GameHistory()
+                history.log_event("game-id", {"event": "your_turn"})
+
+                cwd = os.getcwd()
+                with tempfile.TemporaryDirectory() as tmp_dir:
+                    os.chdir(tmp_dir)
+                    try:
+                        history.write("game-id", player_1="X", player_2="Y", winner=our_name)
+                        top_level_files = [
+                            f for f in os.listdir("logs") if os.path.isfile(os.path.join("logs", f))
+                        ]
+                        training_data_exists = os.path.isdir(os.path.join("logs", "training data"))
+                    finally:
+                        os.chdir(cwd)
+
+                self.assertEqual(len(top_level_files), 1)
+                self.assertFalse(training_data_exists)
+
+    def test_a_non_win_for_us_is_saved_under_training_data(self):
+        # Opponent won, a tie, and no winner recorded (unfinished match) --
+        # none of these are a win for either of our own usernames, so all
+        # three should be filed under logs/training data/ instead of the
+        # top-level logs/ folder, for separating losses out for analysis.
+        for winner in ("Cobra", "tie", None):
+            with self.subTest(winner=winner):
+                history = GameHistory()
+                history.log_event("game-id", {"event": "your_turn"})
+
+                cwd = os.getcwd()
+                with tempfile.TemporaryDirectory() as tmp_dir:
+                    os.chdir(tmp_dir)
+                    try:
+                        history.write(
+                            "game-id", player_1="mibot", player_2="Cobra", winner=winner
+                        )
+                        top_level_files = [
+                            f for f in os.listdir("logs") if os.path.isfile(os.path.join("logs", f))
+                        ]
+                        training_data_files = os.listdir(os.path.join("logs", "training data"))
+                    finally:
+                        os.chdir(cwd)
+
+                self.assertEqual(top_level_files, [])
+                self.assertEqual(len(training_data_files), 1)
 
 
 if __name__ == "__main__":

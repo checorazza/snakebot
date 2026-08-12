@@ -14,6 +14,13 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 LOGS_DIR = Path("logs")
+TRAINING_DATA_DIR = LOGS_DIR / "training data"
+
+# Our own bot identities across accounts/tokens -- a game whose winner
+# isn't one of these (the opponent won, it tied, or it didn't finish)
+# is filed under TRAINING_DATA_DIR instead, separating losses/non-wins
+# out for later analysis from straightforward wins.
+OUR_USERNAMES = {"mibot", "mibotdos"}
 
 _UNSAFE_FILENAME_CHARS = re.compile(r"[^A-Za-z0-9_-]+")
 
@@ -35,8 +42,9 @@ class GameHistory:
         player_2: str = "?",
         winner: str | None = None,
     ) -> None:
-        LOGS_DIR.mkdir(exist_ok=True)
-        path = LOGS_DIR / _filename(game_id, player_1, player_2, winner)
+        target_dir = LOGS_DIR if winner in OUR_USERNAMES else TRAINING_DATA_DIR
+        target_dir.mkdir(parents=True, exist_ok=True)
+        path = target_dir / _filename(game_id, player_1, player_2, winner)
         try:
             with open(path, "w") as f:
                 f.write("\n".join(self._entries.get(game_id, [])) + "\n")
