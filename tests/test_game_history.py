@@ -6,10 +6,12 @@ from unittest import mock
 
 from history.game_history import GameHistory
 
+OUR_USERNAMES = frozenset({"mibot", "mibotdos"})
+
 
 class GameHistoryTest(unittest.TestCase):
     def test_write_creates_log_file_with_entries(self):
-        history = GameHistory()
+        history = GameHistory(our_usernames=OUR_USERNAMES)
         history.log_event("g_1", {"event": "your_turn"})
         history.log_action("g_1", {"action": "move"})
 
@@ -28,7 +30,7 @@ class GameHistoryTest(unittest.TestCase):
         self.assertEqual(lines[1], "> " + json.dumps({"action": "move"}))
 
     def test_filename_includes_player_names_and_winner(self):
-        history = GameHistory()
+        history = GameHistory(our_usernames=OUR_USERNAMES)
         history.log_event("abcdefgh-1234", {"event": "your_turn"})
 
         cwd = os.getcwd()
@@ -43,7 +45,7 @@ class GameHistoryTest(unittest.TestCase):
         self.assertEqual(logged_files, ["game_Alice_vs_Bob_winner-Alice_abcdefgh.log"])
 
     def test_filename_sanitizes_unsafe_characters(self):
-        history = GameHistory()
+        history = GameHistory(our_usernames=OUR_USERNAMES)
         history.log_event("abcdefgh-1234", {"event": "your_turn"})
 
         cwd = os.getcwd()
@@ -66,7 +68,7 @@ class GameHistoryTest(unittest.TestCase):
         )
 
     def test_missing_winner_is_labeled_unknown(self):
-        history = GameHistory()
+        history = GameHistory(our_usernames=OUR_USERNAMES)
         history.log_event("abcdefgh-1234", {"event": "your_turn"})
 
         cwd = os.getcwd()
@@ -81,7 +83,7 @@ class GameHistoryTest(unittest.TestCase):
         self.assertEqual(logged_files, ["game_Alice_vs_Bob_winner-unknown_abcdefgh.log"])
 
     def test_rematch_between_the_same_players_does_not_overwrite_the_previous_log(self):
-        history = GameHistory()
+        history = GameHistory(our_usernames=OUR_USERNAMES)
         history.log_event("first-game-id", {"event": "your_turn", "n": 1})
         history.log_event("second-game-id", {"event": "your_turn", "n": 2})
 
@@ -98,7 +100,7 @@ class GameHistoryTest(unittest.TestCase):
         self.assertEqual(len(logged_files), 2)
 
     def test_write_failure_is_logged_and_does_not_raise(self):
-        history = GameHistory()
+        history = GameHistory(our_usernames=OUR_USERNAMES)
         history.log_event("g_1", {"event": "your_turn"})
 
         cwd = os.getcwd()
@@ -112,9 +114,9 @@ class GameHistoryTest(unittest.TestCase):
         # Reaching here without an exception is the point of the test.
 
     def test_a_win_for_one_of_our_usernames_is_saved_directly_in_logs(self):
-        for our_name in ("mibot", "mibotdos"):
+        for our_name in OUR_USERNAMES:
             with self.subTest(winner=our_name):
-                history = GameHistory()
+                history = GameHistory(our_usernames=OUR_USERNAMES)
                 history.log_event("game-id", {"event": "your_turn"})
 
                 cwd = os.getcwd()
@@ -139,7 +141,7 @@ class GameHistoryTest(unittest.TestCase):
         # top-level logs/ folder, for separating losses out for analysis.
         for winner in ("Cobra", "tie", None):
             with self.subTest(winner=winner):
-                history = GameHistory()
+                history = GameHistory(our_usernames=OUR_USERNAMES)
                 history.log_event("game-id", {"event": "your_turn"})
 
                 cwd = os.getcwd()
@@ -158,6 +160,30 @@ class GameHistoryTest(unittest.TestCase):
 
                 self.assertEqual(top_level_files, [])
                 self.assertEqual(len(training_data_files), 1)
+
+    def test_without_configured_usernames_everything_goes_to_training_data(self):
+        # No our_usernames passed at all -- nothing can ever be recognized
+        # as one of "our" wins, so even a plausible-looking winner name is
+        # treated the same as an opponent win.
+        history = GameHistory()
+        history.log_event("game-id", {"event": "your_turn"})
+
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            os.chdir(tmp_dir)
+            try:
+                history.write(
+                    "game-id", player_1="mibot", player_2="Cobra", winner="mibot"
+                )
+                top_level_files = [
+                    f for f in os.listdir("logs") if os.path.isfile(os.path.join("logs", f))
+                ]
+                training_data_files = os.listdir(os.path.join("logs", "training data"))
+            finally:
+                os.chdir(cwd)
+
+        self.assertEqual(top_level_files, [])
+        self.assertEqual(len(training_data_files), 1)
 
 
 if __name__ == "__main__":

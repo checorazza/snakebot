@@ -16,18 +16,18 @@ logger = logging.getLogger(__name__)
 LOGS_DIR = Path("logs")
 TRAINING_DATA_DIR = LOGS_DIR / "training data"
 
-# Our own bot identities across accounts/tokens -- a game whose winner
-# isn't one of these (the opponent won, it tied, or it didn't finish)
-# is filed under TRAINING_DATA_DIR instead, separating losses/non-wins
-# out for later analysis from straightforward wins.
-OUR_USERNAMES = {"mibot", "mibotdos"}
-
 _UNSAFE_FILENAME_CHARS = re.compile(r"[^A-Za-z0-9_-]+")
 
 
 class GameHistory:
-    def __init__(self):
+    def __init__(self, our_usernames: frozenset[str] | None = None):
         self._entries: dict[str, list[str]] = defaultdict(list)
+        # Our own bot identities across accounts/tokens (see config.py,
+        # sourced from `OUR_USERNAMES` in .env) -- a game whose winner
+        # isn't one of these (the opponent won, it tied, or it didn't
+        # finish) is filed under TRAINING_DATA_DIR instead, separating
+        # losses/non-wins out for later analysis from straightforward wins.
+        self._our_usernames = our_usernames or frozenset()
 
     def log_event(self, game_id: str, message: dict) -> None:
         self._entries[game_id].append("< " + json.dumps(message))
@@ -42,7 +42,7 @@ class GameHistory:
         player_2: str = "?",
         winner: str | None = None,
     ) -> None:
-        target_dir = LOGS_DIR if winner in OUR_USERNAMES else TRAINING_DATA_DIR
+        target_dir = LOGS_DIR if winner in self._our_usernames else TRAINING_DATA_DIR
         target_dir.mkdir(parents=True, exist_ok=True)
         path = target_dir / _filename(game_id, player_1, player_2, winner)
         try:
