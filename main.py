@@ -75,7 +75,8 @@ def _connect(config: BotConfig, window) -> None:
 
         on_update = lambda event, data: window.push(BoardUpdate(event=event, data=data))
 
-    bot = SnakeBot(strategy=LookaheadStrategy(), history=GameHistory(), on_update=on_update)
+    history = GameHistory(our_usernames=config.our_usernames)
+    bot = SnakeBot(strategy=LookaheadStrategy(), history=history, on_update=on_update)
     client = WebSocketClient(config.websocket_url, on_event=bot.handle_event)
     bot.bind(client)
 
