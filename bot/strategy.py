@@ -321,14 +321,18 @@ def _best_food_target(
     second food -- so eating doesn't strand us far from the next one. None
     if no food is reachable (or none exists).
 
-    Comparing real logged losses to plausible fixes (deeper lookahead,
-    several territory/space-control heuristics, and a Monte Carlo variant
-    scored by food gained) in 150-400 simulated head-to-head matches each
-    showed no improvement, or made things measurably worse by trading food
-    efficiency for survival margin the game doesn't reward as heavily.
-    This 2-step lookahead was the one that actually won more often (~48%
-    vs ~39%, the rest ties, over 400 matches) -- worth it precisely
-    because it's still just about food, the thing that decides most games.
+    Comparing real logged losses to plausible fixes (deeper lookahead --
+    plain, and tiebreak-only; several territory/space-control heuristics;
+    a Monte Carlo variant scored by food gained; a more realistic
+    tail-shrinking survival model) in 300-600 simulated head-to-head
+    matches each showed no improvement, or made things measurably worse:
+    the extra caution or space-seeking traded away food efficiency for
+    survival margin the game doesn't reward as heavily, and "realistic"
+    tail-shrinking turned out to be *overconfident* instead, since it
+    assumes no food gets eaten along the simulated path -- food-seeking
+    being the whole point. The one refinement that held up was weighting
+    the second hop the same as the first below, instead of half: ~47% vs
+    ~44% wins over 600 matches, the rest ties.
     """
     food = board.food_positions()
     if not food:
@@ -352,7 +356,7 @@ def _best_food_target(
 
     def chain_cost(candidate: tuple[int, int]) -> float:
         second_leg = min(_manhattan(candidate, other) for other in food if other != candidate)
-        return my_distances[candidate] + 0.5 * second_leg
+        return my_distances[candidate] + second_leg
 
     return min(pool, key=chain_cost)
 

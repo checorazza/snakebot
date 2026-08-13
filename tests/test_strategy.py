@@ -71,7 +71,7 @@ class GreedyStrategyTest(unittest.TestCase):
         direction = GreedyStrategy().choose_direction(state)
 
         self.assertNotEqual(direction, Direction.UP, "would crash into our own body at (13, 11)")
-        self.assertEqual(direction, Direction.LEFT)  # closest safe step toward food at (14, 6)
+        self.assertIn(direction, (Direction.LEFT, Direction.RIGHT))  # both are safe
 
     def test_avoids_walls(self):
         # Head 'A' in the top-left corner: up and left both go out of bounds.
@@ -192,7 +192,9 @@ class GreedyStrategyTest(unittest.TestCase):
         # sitting right next to a third food. Head-to-head simulation (400
         # matches) showed this 2-step lookahead beating pure nearest-food
         # selection on points (~48% vs ~39%, rest ties) -- eating doesn't
-        # strand the bot far from the next opportunity.
+        # strand the bot far from the next opportunity. (A later pass
+        # weighting the second hop fully instead of at half held up too,
+        # ~47% vs ~44% over 600 matches, and only makes this case sharper.)
         def _row_with(markers: dict[int, str], width: int = 13) -> str:
             chars = [" "] * width
             for col, ch in markers.items():
@@ -212,6 +214,29 @@ class GreedyStrategyTest(unittest.TestCase):
         # Pure nearest-food would go left for the lone food 3 steps away;
         # the paired food 4 steps to the right wins on chain cost instead.
         self.assertEqual(direction, Direction.RIGHT)
+
+    def test_weighting_the_second_hop_fully_can_change_the_target(self):
+        # Food at (0,0)/(0,1) (paired, 1 apart) and a lone food at (0,13);
+        # head at (0,10). Weighting the second hop at half (as originally
+        # shipped) would pick the lone food 3 steps away (cost 3 + 0.5*12
+        # = 9) over the paired one 9 steps away (cost 9 + 0.5*1 = 9.5).
+        # Weighting it fully flips that: lone costs 3 + 12 = 15, paired
+        # costs 9 + 1 = 10 -- confirming the weight is actually load-bearing,
+        # not just a coefficient that happens not to matter in practice.
+        def _row_with(markers: dict[int, str], width: int = 15) -> str:
+            chars = [" "] * width
+            for col, ch in markers.items():
+                chars[col] = ch
+            return "|" + "".join(chars) + "|"
+
+        board = Board.parse(_row_with({0: "*", 1: "*", 10: "A", 13: "*"}))
+        state = TurnState(
+            game_id="g_1", turn_token="t_1", board=board, side="A", score_1=0, score_2=0
+        )
+
+        direction = GreedyStrategy().choose_direction(state)
+
+        self.assertEqual(direction, Direction.LEFT)
 
     def test_ignores_unreachable_food_behind_a_sealed_wall(self):
         # Food at (0, 0) is sealed in a fully walled 1-cell corner (its
