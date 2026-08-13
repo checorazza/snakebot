@@ -1,0 +1,351 @@
+import unittest
+
+from bot.tactics import (
+    AttackStrategy,
+    EscapeStrategy,
+    FoodStrategy,
+    StrategySelector,
+    SurvivalStrategy,
+    TerritoryStrategy,
+)
+from game.analysis import GameAnalysis
+from game.board import Board
+from game.direction import Direction, step
+from game.snake import opponent_snake, own_snake
+from game.state import TurnState
+
+_NEUTRAL = GameAnalysis(
+    immediate_danger=False,
+    i_am_trappable=False,
+    opponent_trappable=False,
+    attack_opportunity_score=0.0,
+    can_reach_food=False,
+    food_race_winnable=False,
+    food_opportunity_score=0.0,
+    my_reachable_space=0,
+    opponent_reachable_space=0,
+    board_crowded=False,
+)
+
+
+def _analysis(**overrides) -> GameAnalysis:
+    fields = _NEUTRAL.__dict__.copy()
+    fields.update(overrides)
+    return GameAnalysis(**fields)
+
+
+def _state(board: Board, side: str = "A") -> TurnState:
+    return TurnState(game_id="g_1", turn_token="t_1", board=board, side=side, score_1=0, score_2=0)
+
+
+def _row(content: str, width: int = 15) -> str:
+    return "|" + content.ljust(width) + "|"
+
+
+class StrategySelectorTest(unittest.TestCase):
+    def test_escape_overrides_a_strong_attack_opportunity(self):
+        # The exact safety example from the spec: a near-maximal attack
+        # score must not override immediate danger.
+        selector = StrategySelector()
+        analysis = _analysis(attack_opportunity_score=0.95, immediate_danger=True)
+
+        self.assertIs(selector.select(_state(Board.parse(_row(""))), analysis), selector.escape)
+
+    def test_escape_selected_when_trappable_even_without_immediate_danger(self):
+        selector = StrategySelector()
+        analysis = _analysis(i_am_trappable=True, attack_opportunity_score=0.99)
+
+        self.assertIs(selector.select(_state(Board.parse(_row(""))), analysis), selector.escape)
+
+    def test_attack_selected_when_score_meets_the_threshold(self):
+        selector = StrategySelector(attack_threshold=0.7)
+        analysis = _analysis(attack_opportunity_score=0.7)
+
+        self.assertIs(selector.select(_state(Board.parse(_row(""))), analysis), selector.attack)
+
+    def test_attack_not_selected_below_threshold(self):
+        selector = StrategySelector(attack_threshold=0.7)
+        analysis = _analysis(attack_opportunity_score=0.69)
+
+        self.assertIsNot(selector.select(_state(Board.parse(_row(""))), analysis), selector.attack)
+
+    def test_attack_selected_when_opponent_trappable_even_below_threshold(self):
+        selector = StrategySelector(attack_threshold=0.7)
+        analysis = _analysis(opponent_trappable=True, attack_opportunity_score=0.0)
+
+        self.assertIs(selector.select(_state(Board.parse(_row(""))), analysis), selector.attack)
+
+    def test_food_selected_when_reachable_winnable_and_above_threshold(self):
+        selector = StrategySelector(food_threshold=0.6)
+        analysis = _analysis(can_reach_food=True, food_race_winnable=True, food_opportunity_score=0.6)
+
+        self.assertIs(selector.select(_state(Board.parse(_row(""))), analysis), selector.food)
+
+    def test_food_not_selected_if_unreachable_even_with_a_high_score(self):
+        selector = StrategySelector()
+        analysis = _analysis(can_reach_food=False, food_race_winnable=True, food_opportunity_score=0.99)
+
+        self.assertIsNot(selector.select(_state(Board.parse(_row(""))), analysis), selector.food)
+
+    def test_food_not_selected_if_the_race_is_unwinnable(self):
+        selector = StrategySelector()
+        analysis = _analysis(can_reach_food=True, food_race_winnable=False, food_opportunity_score=0.99)
+
+        self.assertIsNot(selector.select(_state(Board.parse(_row(""))), analysis), selector.food)
+
+    def test_food_not_selected_below_threshold(self):
+        selector = StrategySelector(food_threshold=0.6)
+        analysis = _analysis(can_reach_food=True, food_race_winnable=True, food_opportunity_score=0.59)
+
+        self.assertIsNot(selector.select(_state(Board.parse(_row(""))), analysis), selector.food)
+
+    def test_survival_selected_when_board_crowded_and_nothing_else_applies(self):
+        selector = StrategySelector()
+        analysis = _analysis(board_crowded=True)
+
+        self.assertIs(selector.select(_state(Board.parse(_row(""))), analysis), selector.survival)
+
+    def test_territory_is_the_default(self):
+        selector = StrategySelector()
+
+        self.assertIs(selector.select(_state(Board.parse(_row(""))), _NEUTRAL), selector.territory)
+
+    def test_thresholds_are_configurable(self):
+        # Same score (0.4), two selectors, two different outcomes: proves
+        # the threshold is a real constructor parameter, not a constant
+        # baked into the selection logic.
+        analysis = _analysis(attack_opportunity_score=0.4)
+        state = _state(Board.parse(_row("")))
+
+        lenient = StrategySelector(attack_threshold=0.3)
+        self.assertIs(lenient.select(state, analysis), lenient.attack)
+
+        strict = StrategySelector()  # default threshold (0.7) is stricter
+        self.assertIsNot(strict.select(state, analysis), strict.attack)
+
+    def test_strategies_are_instantiated_once_and_reused(self):
+        selector = StrategySelector()
+
+        self.assertIsInstance(selector.escape, EscapeStrategy)
+        self.assertIsInstance(selector.attack, AttackStrategy)
+        self.assertIsInstance(selector.food, FoodStrategy)
+        self.assertIsInstance(selector.survival, SurvivalStrategy)
+        self.assertIsInstance(selector.territory, TerritoryStrategy)
+
+        state = _state(Board.parse(_row("")))
+        first = selector.select(state, _NEUTRAL)
+        second = selector.select(state, _NEUTRAL)
+        self.assertIs(first, second)
+        self.assertIs(first, selector.territory)
+
+
+class EscapeStrategyTest(unittest.TestCase):
+    def test_does_not_repeat_the_self_collision_from_game_0ceb7cf0(self):
+        rows = [
+            _row(""),
+            _row(""),
+            _row("  a"),
+            _row("  a"),
+            _row("  A"),
+            _row(""),
+            _row(""),
+            _row("        *"),
+            _row(""),
+            _row("            *"),
+            _row(""),
+            _row(""),
+            _row(""),
+            _row("           bb"),
+            _row("      *    B"),
+        ]
+        data = {
+            "board": "\n".join(rows) + "\n",
+            "side": "B",
+            "player_1": "Vibora",
+            "score_1": 3,
+            "player_2": "mibotdos",
+            "score_2": 2,
+            "turn_token": "t_1",
+            "game_id": "g_1",
+        }
+        state = TurnState.from_event_data(data)
+
+        move = EscapeStrategy().choose_move(state, _NEUTRAL)
+
+        self.assertNotEqual(move, Direction.UP, "would crash into our own body at (13, 11)")
+
+    def test_boxed_in_on_all_four_sides_falls_back_without_raising(self):
+        rows = [" a ", "aAa", " a "]
+        state = _state(Board.parse("\n".join("|" + r + "|" for r in rows)))
+
+        move = EscapeStrategy().choose_move(state, _NEUTRAL)
+
+        self.assertIn(move, list(Direction))
+
+    def test_no_own_snake_falls_back_without_raising(self):
+        state = _state(Board.parse(_row("")))
+
+        move = EscapeStrategy().choose_move(state, _NEUTRAL)
+
+        self.assertIn(move, list(Direction))
+
+
+class AttackStrategyTest(unittest.TestCase):
+    def test_minimizes_the_opponents_reachable_space_among_safe_moves(self):
+        def _row_with(markers: dict[int, str], width: int = 9) -> str:
+            chars = [" "] * width
+            for col, ch in markers.items():
+                chars[col] = ch
+            return "|" + "".join(chars) + "|"
+
+        rows = [
+            _row_with({c: "a" for c in range(9)}),
+            _row_with({0: "a", 2: "B", 4: "a", 8: "a"}),
+            _row_with({0: "a", 3: "A", 4: " ", 8: "a"}),
+            _row_with({0: "a", 4: "a", 8: "a"}),
+            _row_with({c: "a" for c in range(9)}),
+        ]
+        board = Board.parse("\n".join(rows))
+        state = _state(board)
+
+        me = own_snake(board, "A")
+        opponent = opponent_snake(board, "A")
+        blocked = me.occupied | opponent.occupied
+        safe = [
+            d for d in Direction if board.in_bounds(*step(me.head, d)) and step(me.head, d) not in blocked
+        ]
+        opponent_base = (opponent.occupied - {opponent.head}) | me.occupied
+        best_possible = min(
+            board.reachable_area(opponent.head, opponent_base | {step(me.head, d)}) for d in safe
+        )
+
+        move = AttackStrategy().choose_move(state, _NEUTRAL)
+
+        actual = board.reachable_area(opponent.head, opponent_base | {step(me.head, move)})
+        self.assertEqual(actual, best_possible)
+
+    def test_does_not_wall_itself_into_a_sealed_room_to_attack(self):
+        # Same 2x2 sealed room as GreedyStrategyTest's trap regression,
+        # with an opponent present too -- confirms the trap filter is
+        # applied before ranking by opponent-space reduction, not after.
+        rows = ["  a   ", "* A  b", "aa    "]
+        state = _state(Board.parse("\n".join("|" + r + "|" for r in rows)))
+
+        move = AttackStrategy().choose_move(state, _NEUTRAL)
+
+        self.assertNotEqual(move, Direction.LEFT, "would seal us into the 2x2 room")
+
+    def test_no_opponent_falls_back_to_any_open_move(self):
+        state = _state(Board.parse(_row(" A")))
+
+        move = AttackStrategy().choose_move(state, _NEUTRAL)
+
+        self.assertIn(move, list(Direction))
+
+    def test_boxed_in_on_all_four_sides_falls_back_without_raising(self):
+        rows = [" a ", "aAa", " a "]
+        state = _state(Board.parse("\n".join("|" + r + "|" for r in rows)))
+
+        move = AttackStrategy().choose_move(state, _NEUTRAL)
+
+        self.assertIn(move, list(Direction))
+
+    def test_no_own_snake_falls_back_without_raising(self):
+        state = _state(Board.parse(_row("")))
+
+        move = AttackStrategy().choose_move(state, _NEUTRAL)
+
+        self.assertIn(move, list(Direction))
+
+
+class FoodStrategyTest(unittest.TestCase):
+    def test_moves_toward_reachable_food(self):
+        state = _state(Board.parse(_row("") + "\n" + _row(" A  *") + "\n" + _row("")))
+
+        move = FoodStrategy().choose_move(state, _NEUTRAL)
+
+        self.assertEqual(move, Direction.RIGHT)
+
+    def test_avoids_a_dead_end_even_when_food_is_inside_it(self):
+        rows = ["a    ", "*A   ", "a    "]
+        state = _state(Board.parse("\n".join("|" + r + "|" for r in rows)))
+
+        move = FoodStrategy().choose_move(state, _NEUTRAL)
+
+        self.assertNotEqual(move, Direction.LEFT, "would strand us in a 1-cell dead end")
+
+    def test_no_food_on_the_board_falls_back_to_the_roomiest_safe_move(self):
+        state = _state(Board.parse(_row("  A")))
+
+        move = FoodStrategy().choose_move(state, _NEUTRAL)
+
+        self.assertIn(move, list(Direction))
+
+    def test_boxed_in_on_all_four_sides_falls_back_without_raising(self):
+        rows = [" a ", "aAa", " a "]
+        state = _state(Board.parse("\n".join("|" + r + "|" for r in rows)))
+
+        move = FoodStrategy().choose_move(state, _NEUTRAL)
+
+        self.assertIn(move, list(Direction))
+
+    def test_no_own_snake_falls_back_without_raising(self):
+        state = _state(Board.parse(_row("")))
+
+        move = FoodStrategy().choose_move(state, _NEUTRAL)
+
+        self.assertIn(move, list(Direction))
+
+
+class SurvivalStrategyTest(unittest.TestCase):
+    def test_avoids_a_sealed_room_even_though_it_is_roomy_by_size(self):
+        rows = ["  a   ", "* A   ", "aa    "]
+        state = _state(Board.parse("\n".join("|" + r + "|" for r in rows)))
+
+        move = SurvivalStrategy().choose_move(state, _NEUTRAL)
+
+        self.assertNotEqual(move, Direction.LEFT, "would seal us into the 2x2 room")
+
+    def test_boxed_in_on_all_four_sides_falls_back_without_raising(self):
+        rows = [" a ", "aAa", " a "]
+        state = _state(Board.parse("\n".join("|" + r + "|" for r in rows)))
+
+        move = SurvivalStrategy().choose_move(state, _NEUTRAL)
+
+        self.assertIn(move, list(Direction))
+
+    def test_no_own_snake_falls_back_without_raising(self):
+        state = _state(Board.parse(_row("")))
+
+        move = SurvivalStrategy().choose_move(state, _NEUTRAL)
+
+        self.assertIn(move, list(Direction))
+
+
+class TerritoryStrategyTest(unittest.TestCase):
+    def test_prefers_the_roomier_direction(self):
+        row = "B" + "." * 6 + "A" + "." * 12 + "b"
+        state = _state(Board.parse("|" + row + "|"))
+
+        move = TerritoryStrategy().choose_move(state, _NEUTRAL)
+
+        self.assertEqual(move, Direction.RIGHT)
+
+    def test_boxed_in_on_all_four_sides_falls_back_without_raising(self):
+        rows = [" a ", "aAa", " a "]
+        state = _state(Board.parse("\n".join("|" + r + "|" for r in rows)))
+
+        move = TerritoryStrategy().choose_move(state, _NEUTRAL)
+
+        self.assertIn(move, list(Direction))
+
+    def test_no_own_snake_falls_back_without_raising(self):
+        state = _state(Board.parse(_row("")))
+
+        move = TerritoryStrategy().choose_move(state, _NEUTRAL)
+
+        self.assertIn(move, list(Direction))
+
+
+if __name__ == "__main__":
+    unittest.main()
