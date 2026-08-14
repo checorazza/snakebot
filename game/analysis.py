@@ -16,8 +16,9 @@ from dataclasses import dataclass
 
 from game.board import Board
 from game.direction import Direction, step
+from game.safety import SafetyContext
 from game.simulate import deepest_survivable
-from game.snake import Snake, opponent_snake, own_snake
+from game.snake import Snake
 from game.state import TurnState
 
 DEFAULT_SURVIVAL_DEPTH = 5
@@ -59,16 +60,12 @@ class GameAnalysis:
 
 
 def analyze(state: TurnState, *, survival_depth: int = DEFAULT_SURVIVAL_DEPTH) -> GameAnalysis:
-    board = state.board
-    me = own_snake(board, state.side)
-    if me is None:
+    context = SafetyContext.for_turn(state)
+    if context is None:
         return _no_snake_analysis()
 
-    opponent = opponent_snake(board, state.side)
-    blocked = me.occupied | (opponent.occupied if opponent else frozenset())
-    safe = [
-        d for d in Direction if board.in_bounds(*step(me.head, d)) and step(me.head, d) not in blocked
-    ]
+    board, me, opponent, blocked = context.board, context.me, context.opponent, context.blocked
+    safe = context.safe_moves
 
     my_reachable_space = _reachable_space(board, me, opponent)
     opponent_reachable_space = _reachable_space(board, opponent, me) if opponent else 0
