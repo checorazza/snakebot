@@ -11,8 +11,8 @@ from abc import ABC, abstractmethod
 from game.board import Board
 from game.direction import Direction, step
 from game.montecarlo import Outcome, approximate_body_order, simulate_rollout
+from game.safety import SafetyContext
 from game.simulate import deepest_survivable
-from game.snake import opponent_snake, own_snake
 from game.state import TurnState
 from game.trap import is_trap
 
@@ -69,23 +69,16 @@ class GreedyStrategy(Strategy):
     """
 
     def choose_direction(self, state: TurnState) -> Direction:
-        board = state.board
-        me = own_snake(board, state.side)
-        if me is None:
+        context = SafetyContext.for_turn(state)
+        if context is None:
             return random.choice(list(Direction))
 
-        opponent = opponent_snake(board, state.side)
-        blocked = me.occupied | (opponent.occupied if opponent else frozenset())
+        board, me, opponent, blocked = context.board, context.me, context.opponent, context.blocked
         own_length = len(me.occupied)
 
-        directions = list(Direction)
-        safe = [
-            d
-            for d in directions
-            if board.in_bounds(*step(me.head, d)) and step(me.head, d) not in blocked
-        ]
+        safe = context.safe_moves
         if not safe:
-            return random.choice(directions)  # nothing survives this turn either way
+            return random.choice(list(Direction))  # nothing survives this turn either way
 
         roomy = [
             d for d in safe if board.reachable_area(step(me.head, d), blocked) >= own_length
@@ -127,22 +120,15 @@ class TrapDetectionStrategy(Strategy):
     """
 
     def choose_direction(self, state: TurnState) -> Direction:
-        board = state.board
-        me = own_snake(board, state.side)
-        if me is None:
+        context = SafetyContext.for_turn(state)
+        if context is None:
             return random.choice(list(Direction))
 
-        opponent = opponent_snake(board, state.side)
-        blocked = me.occupied | (opponent.occupied if opponent else frozenset())
+        board, me, opponent, blocked = context.board, context.me, context.opponent, context.blocked
 
-        directions = list(Direction)
-        safe = [
-            d
-            for d in directions
-            if board.in_bounds(*step(me.head, d)) and step(me.head, d) not in blocked
-        ]
+        safe = context.safe_moves
         if not safe:
-            return random.choice(directions)  # nothing survives this turn either way
+            return random.choice(list(Direction))  # nothing survives this turn either way
 
         open_directions = [d for d in safe if not is_trap(board, step(me.head, d), blocked)]
         if not open_directions:
@@ -198,22 +184,15 @@ class LookaheadStrategy(Strategy):
         self._depth = depth
 
     def choose_direction(self, state: TurnState) -> Direction:
-        board = state.board
-        me = own_snake(board, state.side)
-        if me is None:
+        context = SafetyContext.for_turn(state)
+        if context is None:
             return random.choice(list(Direction))
 
-        opponent = opponent_snake(board, state.side)
-        blocked = me.occupied | (opponent.occupied if opponent else frozenset())
+        board, me, opponent, blocked = context.board, context.me, context.opponent, context.blocked
 
-        directions = list(Direction)
-        safe = [
-            d
-            for d in directions
-            if board.in_bounds(*step(me.head, d)) and step(me.head, d) not in blocked
-        ]
+        safe = context.safe_moves
         if not safe:
-            return random.choice(directions)  # nothing survives this turn either way
+            return random.choice(list(Direction))  # nothing survives this turn either way
 
         survival = {
             d: 1 + deepest_survivable(board, step(me.head, d), blocked, self._depth - 1)
@@ -270,22 +249,15 @@ class MonteCarloStrategy(Strategy):
         self._rng = rng or random.Random()
 
     def choose_direction(self, state: TurnState) -> Direction:
-        board = state.board
-        me = own_snake(board, state.side)
-        if me is None:
+        context = SafetyContext.for_turn(state)
+        if context is None:
             return random.choice(list(Direction))
 
-        opponent = opponent_snake(board, state.side)
-        blocked = me.occupied | (opponent.occupied if opponent else frozenset())
+        board, me, opponent = context.board, context.me, context.opponent
 
-        directions = list(Direction)
-        safe = [
-            d
-            for d in directions
-            if board.in_bounds(*step(me.head, d)) and step(me.head, d) not in blocked
-        ]
+        safe = context.safe_moves
         if not safe:
-            return random.choice(directions)  # nothing survives this turn either way
+            return random.choice(list(Direction))  # nothing survives this turn either way
 
         my_body = approximate_body_order(me.head, me.occupied)
         opp_body = approximate_body_order(opponent.head, opponent.occupied) if opponent else None
