@@ -5,28 +5,27 @@ turn -- escape a trap, press an advantage, go for food, play it safe, or
 improve position -- from a pre-computed `GameAnalysis` (see
 `game.analysis`). The chosen strategy then decides the actual move.
 
-This is a separate layer from `bot.strategy`: those strategies each pick
-a move directly from the board every turn (and are what the bot actually
-runs today -- see `main.py`). This module builds the same decision as a
-two-step "which tactic, then which move" pipeline instead, per an
-explicit priority hierarchy (escape > attack > food > survival >
-territory) rather than one heuristic ranking every direction at once.
-It isn't wired into the live bot; see the `Strategy` classes here as a
-starting point for each tactic's move-selection, reusing the
-already-validated building blocks from `bot.strategy` and `game.trap`
-rather than reinventing them.
+This is a separate layer from `bot.strategy`: those strategies each rank
+every direction from one heuristic, without distinguishing what kind of
+situation they're in. This module builds the decision as a two-step
+"which tactic, then which move" pipeline instead, per an explicit
+priority hierarchy (escape > attack > food > survival > territory),
+reusing the already-validated building blocks from `bot.strategy` and
+`game.trap` rather than reinventing them. `TacticalStrategy`, at the
+bottom of this file, adapts the pipeline to `bot.strategy.Strategy` so
+it can be passed into `SnakeBot` -- see `main.py`, which runs it live.
 """
 from __future__ import annotations
 
 import random
 from abc import ABC, abstractmethod
 
+from bot.strategy import Strategy as MoveStrategy
 from bot.strategy import _best_food_target, _manhattan
-from game.analysis import GameAnalysis
-from game.board import Board
+from game.analysis import GameAnalysis, analyze
 from game.direction import Direction, step
+from game.safety import SafetyContext
 from game.simulate import deepest_survivable
-from game.snake import opponent_snake, own_snake
 from game.state import TurnState
 from game.trap import is_trap
 
@@ -39,12 +38,6 @@ class Strategy(ABC):
     @abstractmethod
     def choose_move(self, state: TurnState, analysis: GameAnalysis) -> Direction:
         """Return the move for this turn, given a pre-computed analysis."""
-
-    @staticmethod
-    def _safe_directions(board: Board, head: tuple[int, int], blocked: frozenset) -> list[Direction]:
-        return [
-            d for d in Direction if board.in_bounds(*step(head, d)) and step(head, d) not in blocked
-        ]
 
 
 class EscapeStrategy(Strategy):
@@ -59,14 +52,12 @@ class EscapeStrategy(Strategy):
     """
 
     def choose_move(self, state: TurnState, analysis: GameAnalysis) -> Direction:
-        board = state.board
-        me = own_snake(board, state.side)
-        if me is None:
+        context = SafetyContext.for_turn(state)
+        if context is None:
             return random.choice(list(Direction))
 
-        opponent = opponent_snake(board, state.side)
-        blocked = me.occupied | (opponent.occupied if opponent else frozenset())
-        safe = self._safe_directions(board, me.head, blocked)
+        board, me, blocked = context.board, context.me, context.blocked
+        safe = context.safe_moves
         if not safe:
             return random.choice(list(Direction))
 
@@ -89,14 +80,12 @@ class AttackStrategy(Strategy):
     """
 
     def choose_move(self, state: TurnState, analysis: GameAnalysis) -> Direction:
-        board = state.board
-        me = own_snake(board, state.side)
-        if me is None:
+        context = SafetyContext.for_turn(state)
+        if context is None:
             return random.choice(list(Direction))
 
-        opponent = opponent_snake(board, state.side)
-        blocked = me.occupied | (opponent.occupied if opponent else frozenset())
-        safe = self._safe_directions(board, me.head, blocked)
+        board, me, opponent, blocked = context.board, context.me, context.opponent, context.blocked
+        safe = context.safe_moves
         if not safe:
             return random.choice(list(Direction))
 
@@ -122,14 +111,12 @@ class FoodStrategy(Strategy):
     """
 
     def choose_move(self, state: TurnState, analysis: GameAnalysis) -> Direction:
-        board = state.board
-        me = own_snake(board, state.side)
-        if me is None:
+        context = SafetyContext.for_turn(state)
+        if context is None:
             return random.choice(list(Direction))
 
-        opponent = opponent_snake(board, state.side)
-        blocked = me.occupied | (opponent.occupied if opponent else frozenset())
-        safe = self._safe_directions(board, me.head, blocked)
+        board, me, opponent, blocked = context.board, context.me, context.opponent, context.blocked
+        safe = context.safe_moves
         if not safe:
             return random.choice(list(Direction))
 
@@ -154,14 +141,12 @@ class SurvivalStrategy(Strategy):
     """
 
     def choose_move(self, state: TurnState, analysis: GameAnalysis) -> Direction:
-        board = state.board
-        me = own_snake(board, state.side)
-        if me is None:
+        context = SafetyContext.for_turn(state)
+        if context is None:
             return random.choice(list(Direction))
 
-        opponent = opponent_snake(board, state.side)
-        blocked = me.occupied | (opponent.occupied if opponent else frozenset())
-        safe = self._safe_directions(board, me.head, blocked)
+        board, me, blocked = context.board, context.me, context.blocked
+        safe = context.safe_moves
         if not safe:
             return random.choice(list(Direction))
 
@@ -179,14 +164,12 @@ class TerritoryStrategy(Strategy):
     """
 
     def choose_move(self, state: TurnState, analysis: GameAnalysis) -> Direction:
-        board = state.board
-        me = own_snake(board, state.side)
-        if me is None:
+        context = SafetyContext.for_turn(state)
+        if context is None:
             return random.choice(list(Direction))
 
-        opponent = opponent_snake(board, state.side)
-        blocked = me.occupied | (opponent.occupied if opponent else frozenset())
-        safe = self._safe_directions(board, me.head, blocked)
+        board, me, blocked = context.board, context.me, context.blocked
+        safe = context.safe_moves
         if not safe:
             return random.choice(list(Direction))
 
@@ -255,3 +238,20 @@ class StrategySelector:
             return self.survival
 
         return self.territory
+
+
+class TacticalStrategy(MoveStrategy):
+    """Adapts `StrategySelector` to the `bot.strategy.Strategy` interface
+    `SnakeBot` expects, so this pipeline can be passed in like any other
+    strategy (see `main.py`). Computes a `GameAnalysis` once per turn,
+    asks `StrategySelector` which tactic applies, and returns that
+    tactic's move.
+    """
+
+    def __init__(self, selector: StrategySelector | None = None):
+        self._selector = selector or StrategySelector()
+
+    def choose_direction(self, state: TurnState) -> Direction:
+        analysis = analyze(state)
+        strategy = self._selector.select(state, analysis)
+        return strategy.choose_move(state, analysis)

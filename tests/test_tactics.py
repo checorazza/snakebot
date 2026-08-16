@@ -6,6 +6,7 @@ from bot.tactics import (
     FoodStrategy,
     StrategySelector,
     SurvivalStrategy,
+    TacticalStrategy,
     TerritoryStrategy,
 )
 from game.analysis import GameAnalysis
@@ -343,6 +344,63 @@ class TerritoryStrategyTest(unittest.TestCase):
         state = _state(Board.parse(_row("")))
 
         move = TerritoryStrategy().choose_move(state, _NEUTRAL)
+
+        self.assertIn(move, list(Direction))
+
+
+class TacticalStrategyTest(unittest.TestCase):
+    def test_delegates_to_the_selected_tactic_with_the_computed_analysis(self):
+        received = {}
+
+        class _StubTactic:
+            def choose_move(self, state, analysis):
+                received["move_analysis"] = analysis
+                return Direction.LEFT
+
+        class _StubSelector:
+            def select(self, state, analysis):
+                received["select_analysis"] = analysis
+                return _StubTactic()
+
+        state = _state(Board.parse(_row(" A")))
+        strategy = TacticalStrategy(selector=_StubSelector())
+
+        move = strategy.choose_direction(state)
+
+        self.assertEqual(move, Direction.LEFT)
+        self.assertIsInstance(received["select_analysis"], GameAnalysis)
+        # Same GameAnalysis object reaches both the selector and the
+        # chosen tactic -- computed once per turn, not recomputed.
+        self.assertIs(received["select_analysis"], received["move_analysis"])
+
+    def test_uses_a_default_selector_when_none_is_given(self):
+        self.assertIsInstance(TacticalStrategy()._selector, StrategySelector)
+
+    def test_open_board_with_no_opponent_falls_through_to_territory(self):
+        # No opponent, no food, no danger -- every earlier tier in
+        # StrategySelector's priority order is a no-op, so this exercises
+        # the full pipeline landing on TerritoryStrategy's own choice:
+        # the direction with more room behind it (10 open cells right of
+        # the head vs. 3 to the left).
+        row = "." * 3 + "A" + "." * 10
+        state = _state(Board.parse("|" + row + "|"))
+
+        move = TacticalStrategy().choose_direction(state)
+
+        self.assertEqual(move, Direction.RIGHT)
+
+    def test_boxed_in_on_all_four_sides_falls_back_without_raising(self):
+        rows = [" a ", "aAa", " a "]
+        state = _state(Board.parse("\n".join("|" + r + "|" for r in rows)))
+
+        move = TacticalStrategy().choose_direction(state)
+
+        self.assertIn(move, list(Direction))
+
+    def test_no_own_snake_falls_back_without_raising(self):
+        state = _state(Board.parse(_row("")))
+
+        move = TacticalStrategy().choose_direction(state)
 
         self.assertIn(move, list(Direction))
 
