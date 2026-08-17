@@ -12,7 +12,7 @@ import sys
 import threading
 
 from bot.snake_bot import SnakeBot
-from bot.strategy import LookaheadStrategy
+from bot.tactics import TacticalStrategy
 from client.websocket_client import WebSocketClient
 from config import BotConfig
 from history.game_history import GameHistory
@@ -76,7 +76,7 @@ def _connect(config: BotConfig, window) -> None:
         on_update = lambda event, data: window.push(BoardUpdate(event=event, data=data))
 
     history = GameHistory(our_usernames=config.our_usernames)
-    bot = SnakeBot(strategy=LookaheadStrategy(), history=history, on_update=on_update)
+    bot = SnakeBot(strategy=TacticalStrategy(), history=history, on_update=on_update)
     client = WebSocketClient(config.websocket_url, on_event=bot.handle_event)
     bot.bind(client)
 
