@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from history.game_history import GameHistory
+from history.game_history import GameHistory, clear_logs
 
 OUR_USERNAMES = frozenset({"mibot", "mibotdos"})
 
@@ -184,6 +184,66 @@ class GameHistoryTest(unittest.TestCase):
 
         self.assertEqual(top_level_files, [])
         self.assertEqual(len(training_data_files), 1)
+
+
+class ClearLogsTest(unittest.TestCase):
+    def test_deletes_files_in_both_logs_and_training_data_and_returns_the_count(self):
+        history = GameHistory(our_usernames=OUR_USERNAMES)
+        history.log_event("win-game", {"event": "your_turn"})
+        history.log_event("loss-game", {"event": "your_turn"})
+
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            os.chdir(tmp_dir)
+            try:
+                history.write("win-game", player_1="X", player_2="Y", winner="mibot")
+                history.write("loss-game", player_1="X", player_2="Y", winner="Y")
+
+                removed = clear_logs()
+
+                top_level_files = [
+                    f for f in os.listdir("logs") if os.path.isfile(os.path.join("logs", f))
+                ]
+                training_data_files = os.listdir(os.path.join("logs", "training data"))
+            finally:
+                os.chdir(cwd)
+
+        self.assertEqual(removed, 2)
+        self.assertEqual(top_level_files, [])
+        self.assertEqual(training_data_files, [])
+
+    def test_returns_zero_when_the_logs_directory_does_not_exist(self):
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            os.chdir(tmp_dir)
+            try:
+                removed = clear_logs()
+            finally:
+                os.chdir(cwd)
+
+        self.assertEqual(removed, 0)
+
+    def test_a_file_that_cannot_be_deleted_is_skipped_not_fatal(self):
+        history = GameHistory(our_usernames=OUR_USERNAMES)
+        history.log_event("g_1", {"event": "your_turn"})
+        history.log_event("g_2", {"event": "your_turn"})
+
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            os.chdir(tmp_dir)
+            try:
+                history.write("g_1", player_1="X", player_2="Y", winner="mibot")
+                history.write("g_2", player_1="X", player_2="Y", winner="mibot")
+
+                with mock.patch("pathlib.Path.unlink", side_effect=OSError("locked")):
+                    removed = clear_logs()
+
+                remaining = os.listdir("logs")
+            finally:
+                os.chdir(cwd)
+
+        self.assertEqual(removed, 0)
+        self.assertEqual(len(remaining), 2)
 
 
 if __name__ == "__main__":

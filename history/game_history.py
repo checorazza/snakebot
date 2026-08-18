@@ -53,6 +53,27 @@ class GameHistory:
             logger.warning("could not write game log: %s", e)
 
 
+def clear_logs(logs_dir: Path = LOGS_DIR) -> int:
+    """Delete every log file under `logs_dir`, including subdirectories
+    like TRAINING_DATA_DIR -- the directories themselves are left in
+    place. Returns how many files were actually removed; a file that
+    can't be deleted (e.g. locked, permissions) is skipped rather than
+    aborting the rest, same as `GameHistory.write`'s own error handling.
+    """
+    if not logs_dir.exists():
+        return 0
+    removed = 0
+    for path in logs_dir.rglob("*"):
+        if not path.is_file():
+            continue
+        try:
+            path.unlink()
+            removed += 1
+        except OSError as e:
+            logger.warning("could not delete log %s: %s", path, e)
+    return removed
+
+
 def _filename(game_id: str, player_1: str, player_2: str, winner: str | None) -> str:
     # The game_id suffix keeps rematches between the same two players (very
     # common) from overwriting each other's log.
