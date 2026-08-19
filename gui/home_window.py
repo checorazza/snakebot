@@ -3,7 +3,10 @@ a saved match, instead of connecting immediately."""
 from __future__ import annotations
 
 import tkinter as tk
+from tkinter import messagebox
 from typing import Callable
+
+from history.game_history import LOGS_DIR, clear_logs
 
 
 class HomeWindow:
@@ -41,6 +44,10 @@ class HomeWindow:
 
         tk.Button(
             self._root, text="Replay a saved match", width=24, command=self._replay
+        ).pack(padx=32, pady=4)
+
+        tk.Button(
+            self._root, text="Delete all logs", width=24, command=self._delete_logs
         ).pack(padx=32, pady=(4, 24))
 
     def _connect(self) -> None:
@@ -51,6 +58,25 @@ class HomeWindow:
     def _replay(self) -> None:
         self._root.destroy()
         self._on_replay()
+
+    def _delete_logs(self) -> None:
+        confirmed = messagebox.askyesno(
+            "Delete all logs",
+            f"Permanently delete every log file under {LOGS_DIR}/, including saved "
+            "match replays and the training data collected from losses/ties?\n\n"
+            "This cannot be undone.",
+            icon="warning",
+            parent=self._root,
+        )
+        if not confirmed:
+            return
+
+        removed = clear_logs()
+        messagebox.showinfo(
+            "Delete all logs",
+            f"Deleted {removed} log file(s)." if removed else "No log files found.",
+            parent=self._root,
+        )
 
     def run(self) -> None:
         self._root.mainloop()
