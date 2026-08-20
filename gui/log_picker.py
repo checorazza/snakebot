@@ -1,4 +1,7 @@
-"""Tkinter window for picking which saved match (from `logs/`) to replay."""
+"""Tkinter window for picking which saved match to replay, from anywhere
+under `logs/` -- both our wins (top-level) and everything filed under
+`logs/training data/` (losses, ties, and unfinished games; see
+`history.game_history`)."""
 from __future__ import annotations
 
 import tkinter as tk
@@ -13,8 +16,10 @@ DEFAULT_LOGS_DIR = Path("logs")
 class LogPicker:
     def __init__(self, on_select: Callable[[Path], None], logs_dir: Path = DEFAULT_LOGS_DIR):
         self._on_select = on_select
+        # rglob, not glob -- recurses into logs/training data/ too, so
+        # losses/ties end up in the picker alongside wins.
         self._logs = sorted(
-            logs_dir.glob("game_*.log"), key=lambda p: p.stat().st_mtime, reverse=True
+            logs_dir.rglob("game_*.log"), key=lambda p: p.stat().st_mtime, reverse=True
         )
 
         self._root = tk.Tk()
