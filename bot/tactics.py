@@ -9,11 +9,12 @@ This is a separate layer from `bot.strategy`: those strategies each rank
 every direction from one heuristic, without distinguishing what kind of
 situation they're in. This module builds the decision as a two-step
 "which tactic, then which move" pipeline instead, per an explicit
-priority hierarchy (escape > attack > food > survival > territory),
-reusing the already-validated building blocks from `bot.strategy` and
-`game.trap` rather than reinventing them. `TacticalStrategy`, at the
-bottom of this file, adapts the pipeline to `bot.strategy.Strategy` so
-it can be passed into `SnakeBot` -- see `main.py`, which runs it live.
+priority hierarchy (escape > attack > aggressive > food > survival >
+territory), reusing the already-validated building blocks from
+`bot.strategy` and `game.trap` rather than reinventing them.
+`TacticalStrategy`, at the bottom of this file, adapts the pipeline to
+`bot.strategy.Strategy` so it can be passed into `SnakeBot` -- see
+`main.py`, which runs it live.
 """
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ from game.state import TurnState
 from game.trap import is_trap
 
 DEFAULT_ATTACK_THRESHOLD = 0.7
+DEFAULT_AGGRESSIVE_THRESHOLD = 0.3
 DEFAULT_FOOD_THRESHOLD = 0.6
 DEFAULT_SURVIVAL_DEPTH = 5
 
@@ -101,6 +103,45 @@ class AttackStrategy(Strategy):
             return board.reachable_area(opponent.head, opponent_base_blocked | {step(me.head, d)})
 
         return min(candidates, key=opponent_space_after)
+
+
+class AggressiveStrategy(Strategy):
+    """More relentless than `AttackStrategy`: presses even a modest
+    squeeze opportunity (see `StrategySelector`'s lower
+    `aggressive_threshold`) instead of passing it up for food. Ranks
+    safe, non-self-trapping moves the same way `AttackStrategy` does --
+    by how much they shrink the opponent's reachable space -- but breaks
+    ties by closing the distance to the opponent's head instead of
+    picking arbitrarily, so it keeps hunting them toward a corner across
+    several turns rather than only reacting once a trap has already
+    fallen into our lap.
+    """
+
+    def choose_move(self, state: TurnState, analysis: GameAnalysis) -> Direction:
+        context = SafetyContext.for_turn(state)
+        if context is None:
+            return random.choice(list(Direction))
+
+        board, me, opponent, blocked = context.board, context.me, context.opponent, context.blocked
+        safe = context.safe_moves
+        if not safe:
+            return random.choice(list(Direction))
+
+        roomy = [d for d in safe if not is_trap(board, step(me.head, d), blocked)]
+        candidates = roomy or safe
+
+        if opponent is None:
+            return candidates[0]
+
+        opponent_base_blocked = (opponent.occupied - {opponent.head}) | me.occupied
+
+        def opponent_space_after(d: Direction) -> int:
+            return board.reachable_area(opponent.head, opponent_base_blocked | {step(me.head, d)})
+
+        return min(
+            candidates,
+            key=lambda d: (opponent_space_after(d), _manhattan(step(me.head, d), opponent.head)),
+        )
 
 
 class FoodStrategy(Strategy):
@@ -190,32 +231,41 @@ class StrategySelector:
        would leave us trappable is never reached either.
     2. `AttackStrategy`, when `analysis.opponent_trappable` or
        `attack_opportunity_score` clears `attack_threshold`.
-    3. `FoodStrategy`, when the food is reachable *and* the race for it
+    3. `AggressiveStrategy`, when `attack_opportunity_score` clears the
+       lower `aggressive_threshold` but not `attack_threshold` -- a
+       squeeze opportunity too modest for full `AttackStrategy` still
+       presses it (and closes in on the opponent while doing so) instead
+       of passing it up for food.
+    4. `FoodStrategy`, when the food is reachable *and* the race for it
        is winnable *and* `food_opportunity_score` clears `food_threshold`
        -- being reachable and nearby isn't enough on its own if the score
        (which already factors in race margin) doesn't clear the bar.
-    4. `SurvivalStrategy`, when `analysis.board_crowded` -- no tactical
+    5. `SurvivalStrategy`, when `analysis.board_crowded` -- no tactical
        opportunity right now, but space is getting tight enough to start
        favoring options over immediate plans.
-    5. `TerritoryStrategy` otherwise -- the default.
+    6. `TerritoryStrategy` otherwise -- the default.
 
-    `attack_threshold`/`food_threshold` are constructor arguments rather
-    than module constants so callers can tune them (or expose them as CLI
-    flags/config) without editing this file. Each `Strategy` is
-    instantiated once, here, and the same instances are returned on every
-    call -- `select()` never constructs a new one.
+    `attack_threshold`/`aggressive_threshold`/`food_threshold` are
+    constructor arguments rather than module constants so callers can
+    tune them (or expose them as CLI flags/config) without editing this
+    file. Each `Strategy` is instantiated once, here, and the same
+    instances are returned on every call -- `select()` never constructs a
+    new one.
     """
 
     def __init__(
         self,
         attack_threshold: float = DEFAULT_ATTACK_THRESHOLD,
+        aggressive_threshold: float = DEFAULT_AGGRESSIVE_THRESHOLD,
         food_threshold: float = DEFAULT_FOOD_THRESHOLD,
     ):
         self.attack_threshold = attack_threshold
+        self.aggressive_threshold = aggressive_threshold
         self.food_threshold = food_threshold
 
         self.escape = EscapeStrategy()
         self.attack = AttackStrategy()
+        self.aggressive = AggressiveStrategy()
         self.food = FoodStrategy()
         self.survival = SurvivalStrategy()
         self.territory = TerritoryStrategy()
@@ -226,6 +276,9 @@ class StrategySelector:
 
         if analysis.opponent_trappable or analysis.attack_opportunity_score >= self.attack_threshold:
             return self.attack
+
+        if analysis.attack_opportunity_score >= self.aggressive_threshold:
+            return self.aggressive
 
         if (
             analysis.can_reach_food

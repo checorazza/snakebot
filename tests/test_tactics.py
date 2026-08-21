@@ -1,6 +1,7 @@
 import unittest
 
 from bot.tactics import (
+    AggressiveStrategy,
     AttackStrategy,
     EscapeStrategy,
     FoodStrategy,
@@ -76,6 +77,24 @@ class StrategySelectorTest(unittest.TestCase):
 
         self.assertIs(selector.select(_state(Board.parse(_row(""))), analysis), selector.attack)
 
+    def test_aggressive_selected_when_score_clears_its_threshold_but_not_attacks(self):
+        selector = StrategySelector(attack_threshold=0.7, aggressive_threshold=0.3)
+        analysis = _analysis(attack_opportunity_score=0.4)
+
+        self.assertIs(selector.select(_state(Board.parse(_row(""))), analysis), selector.aggressive)
+
+    def test_aggressive_not_selected_below_its_threshold(self):
+        selector = StrategySelector(aggressive_threshold=0.3)
+        analysis = _analysis(attack_opportunity_score=0.29)
+
+        self.assertIsNot(selector.select(_state(Board.parse(_row(""))), analysis), selector.aggressive)
+
+    def test_attack_takes_priority_over_aggressive_when_both_thresholds_are_met(self):
+        selector = StrategySelector(attack_threshold=0.7, aggressive_threshold=0.3)
+        analysis = _analysis(attack_opportunity_score=0.8)
+
+        self.assertIs(selector.select(_state(Board.parse(_row(""))), analysis), selector.attack)
+
     def test_food_selected_when_reachable_winnable_and_above_threshold(self):
         selector = StrategySelector(food_threshold=0.6)
         analysis = _analysis(can_reach_food=True, food_race_winnable=True, food_opportunity_score=0.6)
@@ -129,6 +148,7 @@ class StrategySelectorTest(unittest.TestCase):
 
         self.assertIsInstance(selector.escape, EscapeStrategy)
         self.assertIsInstance(selector.attack, AttackStrategy)
+        self.assertIsInstance(selector.aggressive, AggressiveStrategy)
         self.assertIsInstance(selector.food, FoodStrategy)
         self.assertIsInstance(selector.survival, SurvivalStrategy)
         self.assertIsInstance(selector.territory, TerritoryStrategy)
@@ -255,6 +275,96 @@ class AttackStrategyTest(unittest.TestCase):
         state = _state(Board.parse(_row("")))
 
         move = AttackStrategy().choose_move(state, _NEUTRAL)
+
+        self.assertIn(move, list(Direction))
+
+
+class AggressiveStrategyTest(unittest.TestCase):
+    def test_minimizes_the_opponents_reachable_space_among_safe_moves(self):
+        # Same fixture and assertion as AttackStrategyTest's: with no tie
+        # to break, the added distance tiebreak never kicks in, so this
+        # should still land on whichever move squeezes the opponent most.
+        def _row_with(markers: dict[int, str], width: int = 9) -> str:
+            chars = [" "] * width
+            for col, ch in markers.items():
+                chars[col] = ch
+            return "|" + "".join(chars) + "|"
+
+        rows = [
+            _row_with({c: "a" for c in range(9)}),
+            _row_with({0: "a", 2: "B", 4: "a", 8: "a"}),
+            _row_with({0: "a", 3: "A", 4: " ", 8: "a"}),
+            _row_with({0: "a", 4: "a", 8: "a"}),
+            _row_with({c: "a" for c in range(9)}),
+        ]
+        board = Board.parse("\n".join(rows))
+        state = _state(board)
+
+        me = own_snake(board, "A")
+        opponent = opponent_snake(board, "A")
+        blocked = me.occupied | opponent.occupied
+        safe = [
+            d for d in Direction if board.in_bounds(*step(me.head, d)) and step(me.head, d) not in blocked
+        ]
+        opponent_base = (opponent.occupied - {opponent.head}) | me.occupied
+        best_possible = min(
+            board.reachable_area(opponent.head, opponent_base | {step(me.head, d)}) for d in safe
+        )
+
+        move = AggressiveStrategy().choose_move(state, _NEUTRAL)
+
+        actual = board.reachable_area(opponent.head, opponent_base | {step(me.head, move)})
+        self.assertEqual(actual, best_possible)
+
+    def test_ties_on_opponent_space_are_broken_by_moving_toward_them(self):
+        # Wide-open board -- moving in any of the 4 directions leaves the
+        # opponent's reachable space identically at 63 cells (confirmed
+        # by direct computation: an open rectangle has no articulation
+        # points here, so blocking any one interior cell near our head
+        # doesn't change how much of the board the opponent can still
+        # reach). AttackStrategy's plain `min(key=opponent_space_after)`
+        # would settle for whichever direction happens to iterate first
+        # among the tie (UP); this strategy's added distance tiebreak
+        # should instead pick RIGHT, the only direction that closes the
+        # distance to the opponent (dist 4 vs. 6 for the other three),
+        # since they're in the same row six columns to our right.
+        rows = ["." * 13 for _ in range(5)]
+        rows[2] = "......A....B."
+        state = _state(Board.parse("\n".join("|" + r + "|" for r in rows)))
+
+        self.assertEqual(AttackStrategy().choose_move(state, _NEUTRAL), Direction.UP)
+
+        move = AggressiveStrategy().choose_move(state, _NEUTRAL)
+
+        self.assertEqual(move, Direction.RIGHT)
+
+    def test_does_not_wall_itself_into_a_sealed_room_to_attack(self):
+        rows = ["  a   ", "* A  b", "aa    "]
+        state = _state(Board.parse("\n".join("|" + r + "|" for r in rows)))
+
+        move = AggressiveStrategy().choose_move(state, _NEUTRAL)
+
+        self.assertNotEqual(move, Direction.LEFT, "would seal us into the 2x2 room")
+
+    def test_no_opponent_falls_back_to_any_open_move(self):
+        state = _state(Board.parse(_row(" A")))
+
+        move = AggressiveStrategy().choose_move(state, _NEUTRAL)
+
+        self.assertIn(move, list(Direction))
+
+    def test_boxed_in_on_all_four_sides_falls_back_without_raising(self):
+        rows = [" a ", "aAa", " a "]
+        state = _state(Board.parse("\n".join("|" + r + "|" for r in rows)))
+
+        move = AggressiveStrategy().choose_move(state, _NEUTRAL)
+
+        self.assertIn(move, list(Direction))
+
+    def test_no_own_snake_falls_back_without_raising(self):
+        state = _state(Board.parse(_row("")))
+
+        move = AggressiveStrategy().choose_move(state, _NEUTRAL)
 
         self.assertIn(move, list(Direction))
 
