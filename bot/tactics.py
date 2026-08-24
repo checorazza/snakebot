@@ -20,15 +20,22 @@ from __future__ import annotations
 
 import random
 from abc import ABC, abstractmethod
+from typing import Callable
 
 from bot.strategy import Strategy as MoveStrategy
-from bot.strategy import _best_food_target, _manhattan
+from bot.strategy import (
+    _best_survival_moves,
+    _food_seeking_move,
+    _manhattan,
+    _open_moves,
+    _roomiest,
+    _roomy_moves,
+)
 from game.analysis import GameAnalysis, analyze
 from game.direction import Direction, step
 from game.safety import SafetyContext
-from game.simulate import deepest_survivable
+from game.snake import Snake
 from game.state import TurnState
-from game.trap import is_trap
 
 DEFAULT_ATTACK_THRESHOLD = 0.7
 DEFAULT_AGGRESSIVE_THRESHOLD = 0.3
@@ -55,21 +62,34 @@ class EscapeStrategy(Strategy):
 
     def choose_move(self, state: TurnState, analysis: GameAnalysis) -> Direction:
         context = SafetyContext.for_turn(state)
-        if context is None:
+        if context is None or not context.safe_moves:
             return random.choice(list(Direction))
 
-        board, me, blocked = context.board, context.me, context.blocked
-        safe = context.safe_moves
-        if not safe:
-            return random.choice(list(Direction))
+        candidates, _ = _best_survival_moves(context, DEFAULT_SURVIVAL_DEPTH)
+        return _roomiest(context, candidates)
 
-        survival = {
-            d: 1 + deepest_survivable(board, step(me.head, d), blocked, DEFAULT_SURVIVAL_DEPTH - 1)
-            for d in safe
-        }
-        best = max(survival.values())
-        candidates = [d for d in safe if survival[d] == best]
-        return max(candidates, key=lambda d: board.reachable_area(step(me.head, d), blocked))
+
+def _opponent_space_after(context: SafetyContext, opponent: Snake, direction: Direction) -> int:
+    """How much reachable space `opponent` would have left if we took
+    `direction` -- the shared pressure metric behind `AttackStrategy` and
+    `AggressiveStrategy`."""
+    opponent_base_blocked = (opponent.occupied - {opponent.head}) | context.me.occupied
+    my_next_head = step(context.me.head, direction)
+    return context.board.reachable_area(opponent.head, opponent_base_blocked | {my_next_head})
+
+
+def _non_trapping_candidates(context: SafetyContext) -> list[Direction]:
+    """Safe moves that don't wall us into a cut-off pocket, falling back
+    to every safe move if all of them do -- shared by
+    Attack/Aggressive/SurvivalStrategy."""
+    return _open_moves(context) or context.safe_moves
+
+
+def _roomy_or_safe(context: SafetyContext) -> list[Direction]:
+    """Safe moves that don't lead into a pocket smaller than our own
+    body, falling back to every safe move if all of them do -- used by
+    `FoodStrategy`."""
+    return _roomy_moves(context, min_area=len(context.me.occupied)) or context.safe_moves
 
 
 class AttackStrategy(Strategy):
@@ -83,26 +103,15 @@ class AttackStrategy(Strategy):
 
     def choose_move(self, state: TurnState, analysis: GameAnalysis) -> Direction:
         context = SafetyContext.for_turn(state)
-        if context is None:
+        if context is None or not context.safe_moves:
             return random.choice(list(Direction))
 
-        board, me, opponent, blocked = context.board, context.me, context.opponent, context.blocked
-        safe = context.safe_moves
-        if not safe:
-            return random.choice(list(Direction))
-
-        roomy = [d for d in safe if not is_trap(board, step(me.head, d), blocked)]
-        candidates = roomy or safe
-
+        candidates = _non_trapping_candidates(context)
+        opponent = context.opponent
         if opponent is None:
             return candidates[0]
 
-        opponent_base_blocked = (opponent.occupied - {opponent.head}) | me.occupied
-
-        def opponent_space_after(d: Direction) -> int:
-            return board.reachable_area(opponent.head, opponent_base_blocked | {step(me.head, d)})
-
-        return min(candidates, key=opponent_space_after)
+        return min(candidates, key=lambda d: _opponent_space_after(context, opponent, d))
 
 
 class AggressiveStrategy(Strategy):
@@ -119,28 +128,20 @@ class AggressiveStrategy(Strategy):
 
     def choose_move(self, state: TurnState, analysis: GameAnalysis) -> Direction:
         context = SafetyContext.for_turn(state)
-        if context is None:
+        if context is None or not context.safe_moves:
             return random.choice(list(Direction))
 
-        board, me, opponent, blocked = context.board, context.me, context.opponent, context.blocked
-        safe = context.safe_moves
-        if not safe:
-            return random.choice(list(Direction))
-
-        roomy = [d for d in safe if not is_trap(board, step(me.head, d), blocked)]
-        candidates = roomy or safe
-
+        candidates = _non_trapping_candidates(context)
+        opponent = context.opponent
         if opponent is None:
             return candidates[0]
 
-        opponent_base_blocked = (opponent.occupied - {opponent.head}) | me.occupied
-
-        def opponent_space_after(d: Direction) -> int:
-            return board.reachable_area(opponent.head, opponent_base_blocked | {step(me.head, d)})
-
         return min(
             candidates,
-            key=lambda d: (opponent_space_after(d), _manhattan(step(me.head, d), opponent.head)),
+            key=lambda d: (
+                _opponent_space_after(context, opponent, d),
+                _manhattan(step(context.me.head, d), opponent.head),
+            ),
         )
 
 
@@ -153,23 +154,10 @@ class FoodStrategy(Strategy):
 
     def choose_move(self, state: TurnState, analysis: GameAnalysis) -> Direction:
         context = SafetyContext.for_turn(state)
-        if context is None:
+        if context is None or not context.safe_moves:
             return random.choice(list(Direction))
 
-        board, me, opponent, blocked = context.board, context.me, context.opponent, context.blocked
-        safe = context.safe_moves
-        if not safe:
-            return random.choice(list(Direction))
-
-        own_length = len(me.occupied)
-        roomy = [d for d in safe if board.reachable_area(step(me.head, d), blocked) >= own_length]
-        candidates = roomy or safe
-
-        target = _best_food_target(board, me.head, opponent.head if opponent else None, blocked)
-        if target is None:
-            return max(candidates, key=lambda d: board.reachable_area(step(me.head, d), blocked))
-
-        return min(candidates, key=lambda d: _manhattan(step(me.head, d), target))
+        return _food_seeking_move(context, _roomy_or_safe(context))
 
 
 class SurvivalStrategy(Strategy):
@@ -183,17 +171,10 @@ class SurvivalStrategy(Strategy):
 
     def choose_move(self, state: TurnState, analysis: GameAnalysis) -> Direction:
         context = SafetyContext.for_turn(state)
-        if context is None:
+        if context is None or not context.safe_moves:
             return random.choice(list(Direction))
 
-        board, me, blocked = context.board, context.me, context.blocked
-        safe = context.safe_moves
-        if not safe:
-            return random.choice(list(Direction))
-
-        open_directions = [d for d in safe if not is_trap(board, step(me.head, d), blocked)]
-        candidates = open_directions or safe
-        return max(candidates, key=lambda d: board.reachable_area(step(me.head, d), blocked))
+        return _roomiest(context, _non_trapping_candidates(context))
 
 
 class TerritoryStrategy(Strategy):
@@ -206,15 +187,18 @@ class TerritoryStrategy(Strategy):
 
     def choose_move(self, state: TurnState, analysis: GameAnalysis) -> Direction:
         context = SafetyContext.for_turn(state)
-        if context is None:
+        if context is None or not context.safe_moves:
             return random.choice(list(Direction))
 
-        board, me, blocked = context.board, context.me, context.blocked
-        safe = context.safe_moves
-        if not safe:
-            return random.choice(list(Direction))
+        return _roomiest(context, context.safe_moves)
 
-        return max(safe, key=lambda d: board.reachable_area(step(me.head, d), blocked))
+
+def _should_escape(analysis: GameAnalysis) -> bool:
+    return analysis.immediate_danger or analysis.i_am_trappable
+
+
+def _is_board_crowded(analysis: GameAnalysis) -> bool:
+    return analysis.board_crowded
 
 
 class StrategySelector:
@@ -270,27 +254,35 @@ class StrategySelector:
         self.survival = SurvivalStrategy()
         self.territory = TerritoryStrategy()
 
+        # Priority order, condition-then-strategy: `select()` just walks
+        # this and returns the first match, so each numbered tier above
+        # is exactly one entry here, in the same order.
+        self._priority: list[tuple[Callable[[GameAnalysis], bool], Strategy]] = [
+            (_should_escape, self.escape),
+            (self._should_attack, self.attack),
+            (self._is_aggressive_opportunity, self.aggressive),
+            (self._should_seek_food, self.food),
+            (_is_board_crowded, self.survival),
+        ]
+
     def select(self, state: TurnState, analysis: GameAnalysis) -> Strategy:
-        if analysis.immediate_danger or analysis.i_am_trappable:
-            return self.escape
+        for should_select, strategy in self._priority:
+            if should_select(analysis):
+                return strategy
+        return self.territory
 
-        if analysis.opponent_trappable or analysis.attack_opportunity_score >= self.attack_threshold:
-            return self.attack
+    def _should_attack(self, analysis: GameAnalysis) -> bool:
+        return analysis.opponent_trappable or analysis.attack_opportunity_score >= self.attack_threshold
 
-        if analysis.attack_opportunity_score >= self.aggressive_threshold:
-            return self.aggressive
+    def _is_aggressive_opportunity(self, analysis: GameAnalysis) -> bool:
+        return analysis.attack_opportunity_score >= self.aggressive_threshold
 
-        if (
+    def _should_seek_food(self, analysis: GameAnalysis) -> bool:
+        return (
             analysis.can_reach_food
             and analysis.food_race_winnable
             and analysis.food_opportunity_score >= self.food_threshold
-        ):
-            return self.food
-
-        if analysis.board_crowded:
-            return self.survival
-
-        return self.territory
+        )
 
 
 class TacticalStrategy(MoveStrategy):

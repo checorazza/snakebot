@@ -44,6 +44,41 @@ def _row(content: str, width: int = 15) -> str:
     return "|" + content.ljust(width) + "|"
 
 
+def _row_with(markers: dict[int, str], width: int = 9) -> str:
+    chars = [" "] * width
+    for col, ch in markers.items():
+        chars[col] = ch
+    return "|" + "".join(chars) + "|"
+
+
+def _opponent_squeeze_board() -> Board:
+    """A B-shaped opponent boxed into the middle of a walled corridor, with
+    our A one row below -- shared by Attack/AggressiveStrategyTest's
+    "minimizes the opponent's reachable space" case."""
+    rows = [
+        _row_with({c: "a" for c in range(9)}),
+        _row_with({0: "a", 2: "B", 4: "a", 8: "a"}),
+        _row_with({0: "a", 3: "A", 4: " ", 8: "a"}),
+        _row_with({0: "a", 4: "a", 8: "a"}),
+        _row_with({c: "a" for c in range(9)}),
+    ]
+    return Board.parse("\n".join(rows))
+
+
+def _safe_directions(board: Board, head: tuple[int, int], blocked: frozenset) -> list[Direction]:
+    return [d for d in Direction if board.in_bounds(*step(head, d)) and step(head, d) not in blocked]
+
+
+def _best_possible_opponent_space(board, me, opponent, safe: list[Direction]) -> int:
+    opponent_base = (opponent.occupied - {opponent.head}) | me.occupied
+    return min(board.reachable_area(opponent.head, opponent_base | {step(me.head, d)}) for d in safe)
+
+
+def _opponent_space_for_move(board, me, opponent, move: Direction) -> int:
+    opponent_base = (opponent.occupied - {opponent.head}) | me.occupied
+    return board.reachable_area(opponent.head, opponent_base | {step(me.head, move)})
+
+
 class StrategySelectorTest(unittest.TestCase):
     def test_escape_overrides_a_strong_attack_opportunity(self):
         # The exact safety example from the spec: a near-maximal attack
@@ -213,37 +248,17 @@ class EscapeStrategyTest(unittest.TestCase):
 
 class AttackStrategyTest(unittest.TestCase):
     def test_minimizes_the_opponents_reachable_space_among_safe_moves(self):
-        def _row_with(markers: dict[int, str], width: int = 9) -> str:
-            chars = [" "] * width
-            for col, ch in markers.items():
-                chars[col] = ch
-            return "|" + "".join(chars) + "|"
-
-        rows = [
-            _row_with({c: "a" for c in range(9)}),
-            _row_with({0: "a", 2: "B", 4: "a", 8: "a"}),
-            _row_with({0: "a", 3: "A", 4: " ", 8: "a"}),
-            _row_with({0: "a", 4: "a", 8: "a"}),
-            _row_with({c: "a" for c in range(9)}),
-        ]
-        board = Board.parse("\n".join(rows))
+        board = _opponent_squeeze_board()
         state = _state(board)
 
         me = own_snake(board, "A")
         opponent = opponent_snake(board, "A")
-        blocked = me.occupied | opponent.occupied
-        safe = [
-            d for d in Direction if board.in_bounds(*step(me.head, d)) and step(me.head, d) not in blocked
-        ]
-        opponent_base = (opponent.occupied - {opponent.head}) | me.occupied
-        best_possible = min(
-            board.reachable_area(opponent.head, opponent_base | {step(me.head, d)}) for d in safe
-        )
+        safe = _safe_directions(board, me.head, me.occupied | opponent.occupied)
+        best_possible = _best_possible_opponent_space(board, me, opponent, safe)
 
         move = AttackStrategy().choose_move(state, _NEUTRAL)
 
-        actual = board.reachable_area(opponent.head, opponent_base | {step(me.head, move)})
-        self.assertEqual(actual, best_possible)
+        self.assertEqual(_opponent_space_for_move(board, me, opponent, move), best_possible)
 
     def test_does_not_wall_itself_into_a_sealed_room_to_attack(self):
         # Same 2x2 sealed room as GreedyStrategyTest's trap regression,
@@ -284,37 +299,17 @@ class AggressiveStrategyTest(unittest.TestCase):
         # Same fixture and assertion as AttackStrategyTest's: with no tie
         # to break, the added distance tiebreak never kicks in, so this
         # should still land on whichever move squeezes the opponent most.
-        def _row_with(markers: dict[int, str], width: int = 9) -> str:
-            chars = [" "] * width
-            for col, ch in markers.items():
-                chars[col] = ch
-            return "|" + "".join(chars) + "|"
-
-        rows = [
-            _row_with({c: "a" for c in range(9)}),
-            _row_with({0: "a", 2: "B", 4: "a", 8: "a"}),
-            _row_with({0: "a", 3: "A", 4: " ", 8: "a"}),
-            _row_with({0: "a", 4: "a", 8: "a"}),
-            _row_with({c: "a" for c in range(9)}),
-        ]
-        board = Board.parse("\n".join(rows))
+        board = _opponent_squeeze_board()
         state = _state(board)
 
         me = own_snake(board, "A")
         opponent = opponent_snake(board, "A")
-        blocked = me.occupied | opponent.occupied
-        safe = [
-            d for d in Direction if board.in_bounds(*step(me.head, d)) and step(me.head, d) not in blocked
-        ]
-        opponent_base = (opponent.occupied - {opponent.head}) | me.occupied
-        best_possible = min(
-            board.reachable_area(opponent.head, opponent_base | {step(me.head, d)}) for d in safe
-        )
+        safe = _safe_directions(board, me.head, me.occupied | opponent.occupied)
+        best_possible = _best_possible_opponent_space(board, me, opponent, safe)
 
         move = AggressiveStrategy().choose_move(state, _NEUTRAL)
 
-        actual = board.reachable_area(opponent.head, opponent_base | {step(me.head, move)})
-        self.assertEqual(actual, best_possible)
+        self.assertEqual(_opponent_space_for_move(board, me, opponent, move), best_possible)
 
     def test_ties_on_opponent_space_are_broken_by_moving_toward_them(self):
         # Wide-open board -- moving in any of the 4 directions leaves the
