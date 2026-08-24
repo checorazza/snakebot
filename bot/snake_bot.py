@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Callable
+from typing import Awaitable, Callable
 
 from bot.strategy import Strategy
 from client.protocol import Action, Event
@@ -31,23 +31,28 @@ class SnakeBot:
         self._history = history or GameHistory()
         self._on_update = on_update
         self._client: WebSocketClient | None = None
+        # list_users has no handler here -- it's informational only,
+        # nothing to react to yet -- so it's simply absent from the table.
+        self._handlers: dict[str, Callable[[dict], Awaitable[None]]] = {
+            Event.CHALLENGE: self._on_challenge,
+            Event.YOUR_TURN: self._on_your_turn,
+            Event.GAME_OVER: self._on_game_over,
+            Event.ERROR: self._on_error,
+        }
 
     def bind(self, client: WebSocketClient) -> None:
         self._client = client
 
     async def handle_event(self, event: str, data: dict) -> None:
-        if event == Event.CHALLENGE:
-            await self._on_challenge(data)
-        elif event == Event.YOUR_TURN:
-            await self._on_your_turn(data)
-        elif event == Event.GAME_OVER:
-            await self._on_game_over(data)
-        elif event == Event.ERROR:
-            logger.warning("server error: %s", data)
-        # list_users is informational only; nothing to react to yet.
+        handler = self._handlers.get(event)
+        if handler:
+            await handler(data)
 
         if self._on_update and event in _RENDERABLE_EVENTS:
             self._on_update(event, data)
+
+    async def _on_error(self, data: dict) -> None:
+        logger.warning("server error: %s", data)
 
     async def _on_challenge(self, data: dict) -> None:
         await self._client.send(
