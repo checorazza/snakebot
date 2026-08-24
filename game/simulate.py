@@ -31,17 +31,25 @@ def deepest_survivable(
     whether `blocked` already says so -- a simulated path can never
     double back through a cell it just simulated moving through.
     """
-    if depth <= 0 or not board.in_bounds(*head):
+    if _is_dead_end(board, head, depth):
         return 0
 
     blocked = blocked | {head}
     best = 0
     for direction in Direction:
         next_head = step(head, direction)
-        if not board.in_bounds(*next_head) or next_head in blocked:
+        if _is_unreachable(board, next_head, blocked):
             continue
         survived = 1 + deepest_survivable(board, next_head, blocked, depth - 1)
         best = max(best, survived)
         if best == depth:
             break  # can't do better than surviving the whole requested horizon
     return best
+
+
+def _is_dead_end(board: Board, head: tuple[int, int], depth: int) -> bool:
+    return depth <= 0 or not board.in_bounds(*head)
+
+
+def _is_unreachable(board: Board, cell: tuple[int, int], blocked: frozenset[tuple[int, int]]) -> bool:
+    return not board.in_bounds(*cell) or cell in blocked
