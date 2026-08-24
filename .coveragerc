@@ -1,12 +1,15 @@
 [run]
 source = .
+# Required by python-coverage-comment-action (.github/workflows/coverage.yml)
+# so it can match coverage data back to files across checkouts/runners.
+relative_files = true
 omit =
     .venv/*
     tests/*
 
     # Tkinter window classes: each one instantiates a real tk.Tk() root,
-    # which needs a display. CI (.github/workflows/tests.yml) runs on
-    # ubuntu-latest with none, so any test that built one would fail there.
+    # which needs a display. CI (.github/workflows/tests.yml, coverage.yml)
+    # runs on ubuntu-latest with none, so any test that built one would fail there.
     # The pure logic that *can* run headless has already been pulled out
     # of these into gui/status.py and gui/replay_data.py, which are
     # unit-tested and counted normally; the windows themselves were
