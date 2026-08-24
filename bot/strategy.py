@@ -70,32 +70,16 @@ class GreedyStrategy(Strategy):
 
     def choose_direction(self, state: TurnState) -> Direction:
         context = SafetyContext.for_turn(state)
-        if context is None:
+        if context is None or not context.safe_moves:
             return random.choice(list(Direction))
 
-        board, me, opponent, blocked = context.board, context.me, context.opponent, context.blocked
-        own_length = len(me.occupied)
-
-        safe = context.safe_moves
-        if not safe:
-            return random.choice(list(Direction))  # nothing survives this turn either way
-
-        roomy = [
-            d for d in safe if board.reachable_area(step(me.head, d), blocked) >= own_length
-        ]
+        roomy = _roomy_moves(context, min_area=len(context.me.occupied))
         if not roomy:
             # every safe move squeezes into a pocket we might not fit back
             # out of -- take whichever leaves the most room, not the food
-            return max(safe, key=lambda d: board.reachable_area(step(me.head, d), blocked))
+            return _roomiest(context, context.safe_moves)
 
-        target = _best_food_target(board, me.head, opponent.head if opponent else None, blocked)
-        if target is None:
-            # nothing worth chasing right now -- head for open space so
-            # we're well positioned whenever the next food actually spawns,
-            # instead of wandering in a random direction
-            return max(roomy, key=lambda d: board.reachable_area(step(me.head, d), blocked))
-
-        return min(roomy, key=lambda d: _manhattan(step(me.head, d), target))
+        return _food_seeking_move(context, roomy)
 
 
 class TrapDetectionStrategy(Strategy):
@@ -121,29 +105,16 @@ class TrapDetectionStrategy(Strategy):
 
     def choose_direction(self, state: TurnState) -> Direction:
         context = SafetyContext.for_turn(state)
-        if context is None:
+        if context is None or not context.safe_moves:
             return random.choice(list(Direction))
 
-        board, me, opponent, blocked = context.board, context.me, context.opponent, context.blocked
-
-        safe = context.safe_moves
-        if not safe:
-            return random.choice(list(Direction))  # nothing survives this turn either way
-
-        open_directions = [d for d in safe if not is_trap(board, step(me.head, d), blocked)]
+        open_directions = _open_moves(context)
         if not open_directions:
             # every safe move walls us into a sealed pocket -- take
             # whichever leaves the most room, not the food
-            return max(safe, key=lambda d: board.reachable_area(step(me.head, d), blocked))
+            return _roomiest(context, context.safe_moves)
 
-        target = _best_food_target(board, me.head, opponent.head if opponent else None, blocked)
-        if target is None:
-            # nothing worth chasing right now -- head for open space so
-            # we're well positioned whenever the next food actually spawns,
-            # instead of wandering in a random direction
-            return max(open_directions, key=lambda d: board.reachable_area(step(me.head, d), blocked))
-
-        return min(open_directions, key=lambda d: _manhattan(step(me.head, d), target))
+        return _food_seeking_move(context, open_directions)
 
 
 class LookaheadStrategy(Strategy):
@@ -185,35 +156,16 @@ class LookaheadStrategy(Strategy):
 
     def choose_direction(self, state: TurnState) -> Direction:
         context = SafetyContext.for_turn(state)
-        if context is None:
+        if context is None or not context.safe_moves:
             return random.choice(list(Direction))
 
-        board, me, opponent, blocked = context.board, context.me, context.opponent, context.blocked
-
-        safe = context.safe_moves
-        if not safe:
-            return random.choice(list(Direction))  # nothing survives this turn either way
-
-        survival = {
-            d: 1 + deepest_survivable(board, step(me.head, d), blocked, self._depth - 1)
-            for d in safe
-        }
-        best_survival = max(survival.values())
-        candidates = [d for d in safe if survival[d] == best_survival]
-
+        candidates, best_survival = _best_survival_moves(context, self._depth)
         if best_survival < self._depth:
             # every safe move runs out of room somewhere within the
             # lookahead horizon -- take whichever lasts longest, not the food
             return candidates[0]
 
-        target = _best_food_target(board, me.head, opponent.head if opponent else None, blocked)
-        if target is None:
-            # nothing worth chasing right now -- head for open space so
-            # we're well positioned whenever the next food actually spawns,
-            # instead of wandering in a random direction
-            return max(candidates, key=lambda d: board.reachable_area(step(me.head, d), blocked))
-
-        return min(candidates, key=lambda d: _manhattan(step(me.head, d), target))
+        return _food_seeking_move(context, candidates)
 
 
 class MonteCarloStrategy(Strategy):
@@ -281,6 +233,57 @@ class MonteCarloStrategy(Strategy):
         return max(safe, key=score)
 
 
+def _roomy_moves(context: SafetyContext, min_area: int) -> list[Direction]:
+    """Safe moves that don't lead into a pocket smaller than `min_area`
+    (typically our own body length) -- shared by `GreedyStrategy`."""
+    return [
+        d
+        for d in context.safe_moves
+        if context.board.reachable_area(step(context.me.head, d), context.blocked) >= min_area
+    ]
+
+
+def _open_moves(context: SafetyContext) -> list[Direction]:
+    """Safe moves that don't lead into a pocket cut off from the rest of
+    the board, regardless of its size -- shared by `TrapDetectionStrategy`."""
+    board, me, blocked = context.board, context.me, context.blocked
+    return [d for d in context.safe_moves if not is_trap(board, step(me.head, d), blocked)]
+
+
+def _best_survival_moves(context: SafetyContext, depth: int) -> tuple[list[Direction], int]:
+    """The safe moves tied for surviving the longest (up to `depth` turns
+    ahead), and that best survival length -- shared by `LookaheadStrategy`."""
+    board, me, blocked = context.board, context.me, context.blocked
+    survival = {
+        d: 1 + deepest_survivable(board, step(me.head, d), blocked, depth - 1)
+        for d in context.safe_moves
+    }
+    best = max(survival.values())
+    return [d for d in context.safe_moves if survival[d] == best], best
+
+
+def _roomiest(context: SafetyContext, candidates: list[Direction]) -> Direction:
+    """Whichever of `candidates` leaves the most reachable space -- the
+    fallback every strategy below reaches for once it has decided food
+    isn't worth chasing (or nothing else survived filtering)."""
+    return max(
+        candidates,
+        key=lambda d: context.board.reachable_area(step(context.me.head, d), context.blocked),
+    )
+
+
+def _food_seeking_move(context: SafetyContext, candidates: list[Direction]) -> Direction:
+    """Shared tail end of `GreedyStrategy`/`TrapDetectionStrategy`/
+    `LookaheadStrategy`: among `candidates` (each already past that
+    strategy's own extra safety filter), head for the best food target if
+    there is one, else fall back to the roomiest of `candidates`."""
+    board, me, opponent, blocked = context.board, context.me, context.opponent, context.blocked
+    target = _best_food_target(board, me.head, opponent.head if opponent else None, blocked)
+    if target is None:
+        return _roomiest(context, candidates)
+    return min(candidates, key=lambda d: _manhattan(step(me.head, d), target))
+
+
 def _best_food_target(
     board: Board,
     head: tuple[int, int],
@@ -310,27 +313,59 @@ def _best_food_target(
     if not food:
         return None
 
-    my_distances = board.distances_from(head, blocked)
-    reachable_food = [pos for pos in food if pos in my_distances]
+    reachable_food, my_distances = _reachable_food(board, head, blocked, food)
     if not reachable_food:
         return None
 
-    pool = reachable_food
-    if opponent_head is not None:
-        their_distances = board.distances_from(opponent_head, blocked)
-        winnable = [
-            pos for pos in reachable_food if my_distances[pos] < their_distances.get(pos, float("inf"))
-        ]
-        pool = winnable or reachable_food
+    pool = _winnable_pool(board, opponent_head, blocked, reachable_food, my_distances)
 
-    if len(pool) == 1 or len(food) == 1:
+    if _single_candidate(pool, food):
         return min(pool, key=lambda pos: my_distances[pos])
 
-    def chain_cost(candidate: tuple[int, int]) -> float:
-        second_leg = min(_manhattan(candidate, other) for other in food if other != candidate)
-        return my_distances[candidate] + second_leg
+    return min(pool, key=lambda candidate: _chain_cost(candidate, food, my_distances))
 
-    return min(pool, key=chain_cost)
+
+def _reachable_food(
+    board: Board,
+    head: tuple[int, int],
+    blocked: frozenset[tuple[int, int]],
+    food: list[tuple[int, int]],
+) -> tuple[list[tuple[int, int]], dict[tuple[int, int], int]]:
+    my_distances = board.distances_from(head, blocked)
+    reachable = [pos for pos in food if pos in my_distances]
+    return reachable, my_distances
+
+
+def _winnable_pool(
+    board: Board,
+    opponent_head: tuple[int, int] | None,
+    blocked: frozenset[tuple[int, int]],
+    reachable_food: list[tuple[int, int]],
+    my_distances: dict[tuple[int, int], int],
+) -> list[tuple[int, int]]:
+    """`reachable_food` narrowed to the food we'd reach strictly before
+    the opponent, if any is winnable that way -- otherwise all of it."""
+    if opponent_head is None:
+        return reachable_food
+
+    their_distances = board.distances_from(opponent_head, blocked)
+    winnable = [
+        pos for pos in reachable_food if my_distances[pos] < their_distances.get(pos, float("inf"))
+    ]
+    return winnable or reachable_food
+
+
+def _single_candidate(pool: list[tuple[int, int]], food: list[tuple[int, int]]) -> bool:
+    return len(pool) == 1 or len(food) == 1
+
+
+def _chain_cost(
+    candidate: tuple[int, int],
+    food: list[tuple[int, int]],
+    my_distances: dict[tuple[int, int], int],
+) -> float:
+    second_leg = min(_manhattan(candidate, other) for other in food if other != candidate)
+    return my_distances[candidate] + second_leg
 
 
 def _manhattan(a: tuple[int, int], b: tuple[int, int]) -> int:
