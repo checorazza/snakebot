@@ -69,25 +69,66 @@ def analyze(state: TurnState, *, survival_depth: int = DEFAULT_SURVIVAL_DEPTH) -
 
     my_reachable_space = _reachable_space(board, me, opponent)
     opponent_reachable_space = _reachable_space(board, opponent, me) if opponent else 0
-    total_free = board.height * board.width - len(blocked)
-    board_crowded = total_free > 0 and my_reachable_space / total_free < CROWDED_SPACE_RATIO
+    board_crowded = _is_crowded(board, blocked, my_reachable_space)
 
     if not safe:
         # No legal move at all -- as urgent and as trapped as it gets, but
         # still worth reporting real space/crowding numbers for logging.
-        return GameAnalysis(
-            immediate_danger=True,
-            i_am_trappable=True,
-            opponent_trappable=opponent is not None and opponent_reachable_space < CRITICAL_SPACE_CELLS,
-            attack_opportunity_score=0.0,
-            can_reach_food=False,
-            food_race_winnable=False,
-            food_opportunity_score=0.0,
-            my_reachable_space=my_reachable_space,
-            opponent_reachable_space=opponent_reachable_space,
-            board_crowded=board_crowded,
-        )
+        return _trapped_analysis(opponent, my_reachable_space, opponent_reachable_space, board_crowded)
 
+    return _safe_analysis(
+        board,
+        me,
+        opponent,
+        blocked,
+        safe,
+        survival_depth,
+        my_reachable_space,
+        opponent_reachable_space,
+        board_crowded,
+    )
+
+
+def _is_crowded(board: Board, blocked: frozenset[tuple[int, int]], my_reachable_space: int) -> bool:
+    total_free = board.height * board.width - len(blocked)
+    return total_free > 0 and my_reachable_space / total_free < CROWDED_SPACE_RATIO
+
+
+def _is_opponent_trappable(opponent: Snake | None, opponent_reachable_space: int) -> bool:
+    return opponent is not None and opponent_reachable_space < CRITICAL_SPACE_CELLS
+
+
+def _trapped_analysis(
+    opponent: Snake | None,
+    my_reachable_space: int,
+    opponent_reachable_space: int,
+    board_crowded: bool,
+) -> GameAnalysis:
+    return GameAnalysis(
+        immediate_danger=True,
+        i_am_trappable=True,
+        opponent_trappable=_is_opponent_trappable(opponent, opponent_reachable_space),
+        attack_opportunity_score=0.0,
+        can_reach_food=False,
+        food_race_winnable=False,
+        food_opportunity_score=0.0,
+        my_reachable_space=my_reachable_space,
+        opponent_reachable_space=opponent_reachable_space,
+        board_crowded=board_crowded,
+    )
+
+
+def _safe_analysis(
+    board: Board,
+    me: Snake,
+    opponent: Snake | None,
+    blocked: frozenset[tuple[int, int]],
+    safe: list[Direction],
+    survival_depth: int,
+    my_reachable_space: int,
+    opponent_reachable_space: int,
+    board_crowded: bool,
+) -> GameAnalysis:
     survival = {
         d: 1 + deepest_survivable(board, step(me.head, d), blocked, survival_depth - 1) for d in safe
     }
@@ -95,7 +136,7 @@ def analyze(state: TurnState, *, survival_depth: int = DEFAULT_SURVIVAL_DEPTH) -
 
     immediate_danger = best_survival <= IMMEDIATE_DANGER_SURVIVAL_THRESHOLD
     i_am_trappable = best_survival < survival_depth or my_reachable_space < CRITICAL_SPACE_CELLS
-    opponent_trappable = opponent is not None and opponent_reachable_space < CRITICAL_SPACE_CELLS
+    opponent_trappable = _is_opponent_trappable(opponent, opponent_reachable_space)
 
     attack_opportunity_score = _attack_opportunity_score(
         board, me, opponent, safe, opponent_reachable_space
@@ -152,27 +193,45 @@ def _food_scores(
     board: Board, me: Snake, opponent: Snake | None, blocked: frozenset[tuple[int, int]]
 ) -> tuple[bool, bool, float]:
     """(can_reach_food, food_race_winnable, food_opportunity_score)."""
-    food = board.food_positions()
-    if not food:
-        return False, False, 0.0
-
-    my_distances = board.distances_from(me.head, blocked)
-    reachable = [pos for pos in food if pos in my_distances]
+    reachable, my_distances = _reachable_food(board, me, blocked)
     if not reachable:
+        # Covers both "no food on the board at all" and "food exists but
+        # none of it is reachable" -- both report the same all-zero result.
         return False, False, 0.0
 
     nearest = min(reachable, key=lambda pos: my_distances[pos])
     nearest_distance = my_distances[nearest]
+    race_winnable = _race_winnable(board, opponent, blocked, nearest, nearest_distance)
+    score = _food_opportunity_score(board, nearest_distance, race_winnable)
+    return True, race_winnable, score
 
-    race_winnable = True
-    if opponent is not None:
-        their_distances = board.distances_from(opponent.head, blocked)
-        race_winnable = nearest_distance < their_distances.get(nearest, float("inf"))
 
+def _reachable_food(
+    board: Board, me: Snake, blocked: frozenset[tuple[int, int]]
+) -> tuple[list[tuple[int, int]], dict[tuple[int, int], int]]:
+    my_distances = board.distances_from(me.head, blocked)
+    reachable = [pos for pos in board.food_positions() if pos in my_distances]
+    return reachable, my_distances
+
+
+def _race_winnable(
+    board: Board,
+    opponent: Snake | None,
+    blocked: frozenset[tuple[int, int]],
+    nearest: tuple[int, int],
+    nearest_distance: int,
+) -> bool:
+    if opponent is None:
+        return True
+    their_distances = board.distances_from(opponent.head, blocked)
+    return nearest_distance < their_distances.get(nearest, float("inf"))
+
+
+def _food_opportunity_score(board: Board, nearest_distance: int, race_winnable: bool) -> float:
     board_span = board.height + board.width
     proximity = max(0.0, 1 - nearest_distance / board_span) if board_span else 0.0
     score = proximity + (FOOD_RACE_BONUS if race_winnable else 0.0)
-    return True, race_winnable, max(0.0, min(1.0, score))
+    return max(0.0, min(1.0, score))
 
 
 def _no_snake_analysis() -> GameAnalysis:
