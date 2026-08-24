@@ -36,22 +36,32 @@ class BoardCanvas:
 
         me = own_snake(board, side) if side else None
         opponent = opponent_snake(board, side) if side else None
-        own_cells = me.occupied if me else frozenset()
-        opponent_cells = opponent.occupied if opponent else frozenset()
 
         for row in range(board.height):
             for col in range(board.width):
-                cell = board.at(row, col)
-                x0, y0 = col * size, row * size
-                x1, y1 = x0 + size, y0 + size
+                self._draw_cell(canvas, board, row, col, me, opponent)
 
-                if cell == "*":
-                    color = COLOR_FOOD
-                elif (row, col) in own_cells:
-                    color = COLOR_OWN_HEAD if (row, col) == me.head else COLOR_OWN_BODY
-                elif (row, col) in opponent_cells:
-                    color = COLOR_OPPONENT_HEAD if (row, col) == opponent.head else COLOR_OPPONENT_BODY
-                else:
-                    color = COLOR_BACKGROUND
+    def _draw_cell(self, canvas, board: Board, row: int, col: int, me, opponent) -> None:
+        size = self._cell_size
+        x0, y0 = col * size, row * size
+        x1, y1 = x0 + size, y0 + size
+        color = _cell_color(board.at(row, col), (row, col), me, opponent)
+        canvas.create_rectangle(x0, y0, x1, y1, fill=color, outline=COLOR_GRID)
 
-                canvas.create_rectangle(x0, y0, x1, y1, fill=color, outline=COLOR_GRID)
+
+def _cell_color(cell: str, pos: tuple[int, int], me, opponent) -> str:
+    if cell == "*":
+        return COLOR_FOOD
+    if _occupies(me, pos):
+        return _snake_color(pos, me, COLOR_OWN_HEAD, COLOR_OWN_BODY)
+    if _occupies(opponent, pos):
+        return _snake_color(pos, opponent, COLOR_OPPONENT_HEAD, COLOR_OPPONENT_BODY)
+    return COLOR_BACKGROUND
+
+
+def _occupies(snake, pos: tuple[int, int]) -> bool:
+    return snake is not None and pos in snake.occupied
+
+
+def _snake_color(pos: tuple[int, int], snake, head_color: str, body_color: str) -> str:
+    return head_color if pos == snake.head else body_color
