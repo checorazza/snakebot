@@ -43,7 +43,7 @@ def main() -> None:
 
 def _try_open_home_window(config: BotConfig | None):
     if config is not None:
-        status_text = f"Ready to connect."
+        status_text = "Ready to connect."
     else:
         status_text = "No token found. Set BOT_TOKEN in a .env file."
 
@@ -73,7 +73,10 @@ def _connect(config: BotConfig, window) -> None:
     if window is not None:
         from gui.live_window import BoardUpdate
 
-        on_update = lambda event, data: window.push(BoardUpdate(event=event, data=data))
+        def push_update(event, data):
+            window.push(BoardUpdate(event=event, data=data))
+
+        on_update = push_update
 
     history = GameHistory(our_usernames=config.our_usernames)
     bot = SnakeBot(strategy=TacticalStrategy(), history=history, on_update=on_update)
