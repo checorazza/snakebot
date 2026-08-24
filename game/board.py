@@ -61,20 +61,9 @@ class Board:
         Used to spot dead ends before they're entered: a pocket smaller
         than the snake itself can't be safely coiled into.
         """
-        if not self.in_bounds(*start) or start in blocked:
+        if start in blocked:
             return 0
-
-        seen = {start}
-        frontier = [start]
-        while frontier:
-            row, col = frontier.pop()
-            for d_row, d_col in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-                neighbor = (row + d_row, col + d_col)
-                if neighbor in seen or neighbor in blocked or not self.in_bounds(*neighbor):
-                    continue
-                seen.add(neighbor)
-                frontier.append(neighbor)
-        return len(seen)
+        return len(self._bfs_distances(start, blocked))
 
     def distances_from(
         self, start: tuple[int, int], blocked: frozenset[tuple[int, int]]
@@ -86,6 +75,17 @@ class Board:
         naturally a member of that snake's occupied-cells set. `blocked`
         only prevents moving *into* a cell, not being the start.
         """
+        return self._bfs_distances(start, blocked)
+
+    def _bfs_distances(
+        self, start: tuple[int, int], blocked: frozenset[tuple[int, int]]
+    ) -> dict[tuple[int, int], int]:
+        """Shared flood-fill core behind `reachable_area`/`distances_from`:
+        BFS step-distances from `start` to every cell reachable without
+        crossing `blocked` or the edge. `start` always gets distance 0,
+        even if it's itself in `blocked` -- `reachable_area` checks for
+        that case itself before calling this, since it needs the opposite.
+        """
         if not self.in_bounds(*start):
             return {}
 
@@ -93,13 +93,24 @@ class Board:
         frontier = deque([start])
         while frontier:
             row, col = frontier.popleft()
-            for d_row, d_col in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-                neighbor = (row + d_row, col + d_col)
-                if neighbor in distances or neighbor in blocked or not self.in_bounds(*neighbor):
+            for neighbor in self._neighbors(row, col):
+                if self._blocked_or_seen(neighbor, distances, blocked):
                     continue
                 distances[neighbor] = distances[(row, col)] + 1
                 frontier.append(neighbor)
         return distances
+
+    @staticmethod
+    def _neighbors(row: int, col: int) -> tuple[tuple[int, int], ...]:
+        return ((row - 1, col), (row + 1, col), (row, col - 1), (row, col + 1))
+
+    def _blocked_or_seen(
+        self,
+        cell: tuple[int, int],
+        distances: dict[tuple[int, int], int],
+        blocked: frozenset[tuple[int, int]],
+    ) -> bool:
+        return cell in distances or cell in blocked or not self.in_bounds(*cell)
 
     @classmethod
     def parse(cls, raw: str) -> "Board":
