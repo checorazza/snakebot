@@ -10,6 +10,15 @@
 
 </div>
 
+<div align=center>
+
+[![tests](https://github.com/checorazza/snakebot/actions/workflows/tests.yml/badge.svg)](https://github.com/checorazza/snakebot/actions/workflows/tests.yml)
+[![lint](https://github.com/checorazza/snakebot/actions/workflows/lint.yml/badge.svg)](https://github.com/checorazza/snakebot/actions/workflows/lint.yml)
+[![complexity](https://github.com/checorazza/snakebot/actions/workflows/complexity.yml/badge.svg)](https://github.com/checorazza/snakebot/actions/workflows/complexity.yml)
+[![coverage](https://raw.githubusercontent.com/checorazza/snakebot/python-coverage-comment-action-data/badge.svg)](https://github.com/checorazza/snakebot/tree/python-coverage-comment-action-data)
+
+</div>
+
 El algoritmo está diseñado alrededor de una idea fundamental:
 
 Una buena jugada de Snake no consiste simplemente en acercarse a la comida; consiste en elegir el movimiento que maximiza las posibilidades de supervivencia y, cuando existe una oportunidad favorable, convertir esa posición en ventaja.
