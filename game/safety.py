@@ -23,13 +23,15 @@ from game.state import TurnState
 @dataclass(frozen=True)
 class SafetyContext:
     """Everything a per-turn safety/strategy decision starts from: our
-    snake, the opponent's (`None` once they're gone), and the union of
-    cells a move can't step into."""
+    snake, the opponent's (`None` once they're gone), the union of cells
+    a move can't step into, and the cells the opponent can take from us
+    on their next move (`contested`)."""
 
     board: Board
     me: Snake
     opponent: Snake | None
     blocked: frozenset[tuple[int, int]]
+    contested: frozenset[tuple[int, int]] = frozenset()
 
     @property
     def safe_moves(self) -> list[Direction]:
@@ -43,6 +45,26 @@ class SafetyContext:
             if self.board.in_bounds(*step(head, d)) and step(head, d) not in self.blocked
         ]
 
+    def space_after(self, direction: Direction, *, contested: bool = True) -> int:
+        """How many cells we could still reach after moving `direction`.
+
+        With `contested=True` (the default) the opponent's next-move
+        cells count as walls, which is what makes this a *survivable*
+        space rather than a hopeful one -- see `contested`.
+        """
+        extra = self.contested if contested else frozenset()
+        return self.board.reachable_area(step(self.me.head, direction), self.blocked | extra)
+
+    @property
+    def uncontested_moves(self) -> list[Direction]:
+        """Safe moves that still leave room for our whole body once the
+        opponent has taken whatever cell they like -- the filter every
+        tactic applies before it starts preferring things. Empty when
+        every safe move can be squeezed that hard; callers fall back to
+        the roomiest one instead of pretending there's a good option."""
+        need = len(self.me.occupied)
+        return [d for d in self.safe_moves if self.space_after(d) >= need]
+
     @classmethod
     def for_turn(cls, state: TurnState) -> "SafetyContext | None":
         """`None` when we have no snake on the board at all (e.g.
@@ -54,4 +76,31 @@ class SafetyContext:
             return None
         opponent = opponent_snake(board, state.side)
         blocked = me.occupied | (opponent.occupied if opponent else frozenset())
-        return cls(board=board, me=me, opponent=opponent, blocked=blocked)
+        return cls(
+            board=board,
+            me=me,
+            opponent=opponent,
+            blocked=blocked,
+            contested=_contested_cells(board, opponent, blocked),
+        )
+
+
+def _contested_cells(
+    board: Board, opponent: Snake | None, blocked: frozenset[tuple[int, int]]
+) -> frozenset[tuple[int, int]]:
+    """The free cells the opponent's head can move into on their next turn.
+
+    Moves alternate rather than resolve simultaneously -- `remaining_moves`
+    drops by one per side in every logged match -- so the opponent always
+    answers our move before we get another one. Every cell touching their
+    head is therefore theirs to take the moment we commit, which is
+    exactly how the logged deaths happened: in seven of eight, the move
+    we played had ~200 cells of room by a static count and 1 once the
+    opponent's reply was allowed for, while another safe move kept 200
+    either way.
+    """
+    if opponent is None:
+        return frozenset()
+    head = opponent.head
+    reachable = {step(head, d) for d in Direction if board.in_bounds(*step(head, d))}
+    return frozenset(reachable - blocked)
