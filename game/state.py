@@ -14,6 +14,7 @@ class TurnState:
     side: str
     score_1: int
     score_2: int
+    remaining_moves: int = 0
 
     @classmethod
     def from_event_data(cls, data: dict) -> "TurnState":
@@ -24,4 +25,5 @@ class TurnState:
             side=data.get("side", ""),
             score_1=data.get("score_1", 0),
             score_2=data.get("score_2", 0),
+            remaining_moves=data.get("remaining_moves", 0),
         )
