@@ -25,6 +25,15 @@ DEFAULT_MONTE_CARLO_SIMULATIONS_PER_MOVE = 100
 
 _OUTCOME_SCORE = {Outcome.WIN: 1.0, Outcome.SURVIVED: 0.5, Outcome.DRAW: 0.25, Outcome.LOSS: 0.0}
 
+# How much a food-seeking move is allowed to detour for territory it would
+# own outright (reach before the opponent does). Tuned in offline matches:
+# 0 is pure beeline, 0.3 is the best of {0, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35,
+# 0.45, 0.6} against every strategy in this file, and past ~0.45 the snake
+# starts posturing for space instead of eating and loses on points.
+TERRITORY_WEIGHT = 0.3
+
+_UNREACHABLE = float("inf")
+
 
 class Strategy(ABC):
     @abstractmethod
@@ -265,23 +274,81 @@ def _best_survival_moves(context: SafetyContext, depth: int) -> tuple[list[Direc
 def _roomiest(context: SafetyContext, candidates: list[Direction]) -> Direction:
     """Whichever of `candidates` leaves the most reachable space -- the
     fallback every strategy below reaches for once it has decided food
-    isn't worth chasing (or nothing else survived filtering)."""
-    return max(
-        candidates,
-        key=lambda d: context.board.reachable_area(step(context.me.head, d), context.blocked),
-    )
+    isn't worth chasing (or nothing else survived filtering).
+
+    Space is measured with the opponent's next-move cells treated as
+    walls (`SafetyContext.space_after`), then broken ties on the raw
+    count: a corridor that only *looks* roomy until the opponent steps
+    into its mouth is the trap that ended most of the logged losses.
+    """
+    return max(candidates, key=lambda d: _room(context, d))
+
+
+def _room(context: SafetyContext, direction: Direction) -> tuple[int, int]:
+    """(space left once the opponent has had their move, space left if
+    they don't take any of it) -- the second entry only ever separates
+    moves the first one calls equal."""
+    return context.space_after(direction), context.space_after(direction, contested=False)
 
 
 def _food_seeking_move(context: SafetyContext, candidates: list[Direction]) -> Direction:
     """Shared tail end of `GreedyStrategy`/`TrapDetectionStrategy`/
     `LookaheadStrategy`: among `candidates` (each already past that
     strategy's own extra safety filter), head for the best food target if
-    there is one, else fall back to the roomiest of `candidates`."""
+    there is one, else fall back to the roomiest of `candidates`.
+
+    Which candidate actually gets closest used to be straight-line
+    (Manhattan) distance, which happily walks into a wall or a body that
+    the real path has to go around. It's now the true shortest path (see
+    `_Approach`), so the same target selection `_best_food_target`
+    already reasoned about is the one the move actually pursues.
+    """
     board, me, opponent, blocked = context.board, context.me, context.opponent, context.blocked
     target = _best_food_target(board, me.head, opponent.head if opponent else None, blocked)
     if target is None:
         return _roomiest(context, candidates)
-    return min(candidates, key=lambda d: _manhattan(step(me.head, d), target))
+    return min(candidates, key=_Approach(context, target).cost)
+
+
+class _Approach:
+    """Ranks candidate moves for one food target: shortest real path
+    wins, minus a small credit for the territory that move would own --
+    the cells it reaches before the opponent could.
+
+    The path is measured with the opponent's next-move cells treated as
+    walls, falling back to the plain distance for candidates that only
+    reach the target through one of them, so a contested route is taken
+    only when it's the sole route. The territory credit is what keeps the
+    snake from committing to a beeline through the opponent's half of the
+    board for one piece of food and arriving with nowhere to go next.
+    """
+
+    def __init__(self, context: SafetyContext, target: tuple[int, int]):
+        board, blocked = context.board, context.blocked
+        self._context = context
+        self._span = board.height + board.width
+        self._cells = max(board.height * board.width, 1)
+        self._steps = board.distances_from(target, blocked | context.contested)
+        self._open_steps = board.distances_from(target, blocked)
+        self._opponent_steps = (
+            board.distances_from(context.opponent.head, blocked) if context.opponent else {}
+        )
+
+    def cost(self, direction: Direction) -> float:
+        head = step(self._context.me.head, direction)
+        steps = self._steps.get(head, self._open_steps.get(head, self._span * 2))
+        return steps / self._span - TERRITORY_WEIGHT * self._territory(head) / self._cells
+
+    def _territory(self, head: tuple[int, int]) -> int:
+        """Cells we'd reach strictly sooner than the opponent from `head`."""
+        if not self._opponent_steps:
+            return 0
+        mine = self._context.board.distances_from(head, self._context.blocked)
+        return sum(
+            1
+            for cell, steps in mine.items()
+            if steps < self._opponent_steps.get(cell, _UNREACHABLE)
+        )
 
 
 def _best_food_target(

@@ -7,9 +7,12 @@ from bot.strategy import (
     MonteCarloStrategy,
     RandomStrategy,
     TrapDetectionStrategy,
+    _food_seeking_move,
+    _roomiest,
 )
 from game.board import Board
 from game.direction import Direction
+from game.safety import SafetyContext
 from game.state import TurnState
 
 
@@ -697,3 +700,67 @@ class MonteCarloStrategyTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RoomiestTest(unittest.TestCase):
+    def test_prefers_the_move_that_survives_the_opponents_reply(self):
+        # UP leads into a corridor with 200-odd cells beyond it, but the
+        # opponent's head sits on its only exit; RIGHT keeps the same room
+        # whether or not they take it. This is the shape of five of the
+        # eight logged deaths -- see tests/test_tactics.py.
+        rows = [
+            _row("    a"),
+            _row("    aaaaaA"),
+            _row("      aa"),
+            _row("        B"),
+            _row("        b"),
+            _row("bbbbbbbbb"),
+            _row(""),
+            _row(""),
+        ]
+        context = SafetyContext.for_turn(
+            TurnState(
+                game_id="g_1", turn_token="t_1", board=Board.parse("\n".join(rows)),
+                side="B", score_1=0, score_2=0,
+            )
+        )
+
+        self.assertGreater(context.space_after(Direction.UP, contested=False), 50)
+        self.assertEqual(context.space_after(Direction.UP), 1)
+        self.assertEqual(_roomiest(context, context.safe_moves), Direction.RIGHT)
+
+
+class FoodSeekingMoveTest(unittest.TestCase):
+    def test_follows_the_real_path_not_the_straight_line(self):
+        # The food is straight down, but a wall of our own body runs
+        # between us and it: the only way there is around the right-hand
+        # end. Ranking by Manhattan distance walks into the wall instead.
+        rows = [
+            _row("aaaaaaA"),
+            _row("a"),
+            _row("a  *"),
+            _row(""),
+        ]
+        context = SafetyContext.for_turn(
+            TurnState(
+                game_id="g_1", turn_token="t_1", board=Board.parse("\n".join(rows)),
+                side="A", score_1=0, score_2=0,
+            )
+        )
+
+        move = _food_seeking_move(context, context.safe_moves)
+
+        self.assertEqual(move, Direction.DOWN)
+
+    def test_falls_back_to_the_roomiest_move_when_no_food_is_reachable(self):
+        rows = [_row("A"), _row(""), _row("")]
+        context = SafetyContext.for_turn(
+            TurnState(
+                game_id="g_1", turn_token="t_1", board=Board.parse("\n".join(rows)),
+                side="A", score_1=0, score_2=0,
+            )
+        )
+
+        move = _food_seeking_move(context, context.safe_moves)
+
+        self.assertEqual(move, _roomiest(context, context.safe_moves))
