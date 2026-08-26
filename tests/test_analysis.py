@@ -138,3 +138,37 @@ class AnalyzeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FoodRaceTest(unittest.TestCase):
+    """`food_race_winnable` asks whether *any* reachable food is winnable,
+    not whether the nearest one is. Scoring only the nearest piece made
+    `bot.tactics.StrategySelector` give up on food entirely whenever the
+    opponent happened to be closer to one of the three -- 34% of all
+    turns played across the logged full-length losses."""
+
+    def test_winnable_when_a_further_piece_is_ours_even_if_the_nearest_is_not(self):
+        rows = [
+            _row("A  *B"),   # the opponent is one step from the food at (0, 3)
+            _row(""),
+            _row("*"),       # ...but this one is three steps away for us, and six for them
+        ]
+        state = _state(Board.parse("\n".join(rows)))
+
+        analysis = analyze(state)
+
+        self.assertTrue(analysis.can_reach_food)
+        self.assertTrue(analysis.food_race_winnable)
+
+    def test_not_winnable_when_the_opponent_beats_us_to_every_piece(self):
+        rows = [
+            _row("A"),
+            _row(""),
+            _row("   *B"),
+        ]
+        state = _state(Board.parse("\n".join(rows)))
+
+        analysis = analyze(state)
+
+        self.assertTrue(analysis.can_reach_food)
+        self.assertFalse(analysis.food_race_winnable)
