@@ -1,0 +1,272 @@
+"""An offline copy of the real server, so a change to `bot.strategy` or
+`bot.tactics` can be measured over hundreds of games instead of argued about.
+
+Every rule here was read back out of `logs/` rather than from the
+challenge documentation, which doesn't spell the Snake variant out:
+
+* 15x15 board with exactly three food on it at all times -- a piece that
+  gets eaten is replaced the same turn, so the count never moves.
+* Both snakes start three cells long: A on row 1 (head at column 2), B on
+  row 13 (head at column 12).
+* 300 moves in total, played **alternately**: A moves at
+  `remaining_moves` 300, B at 299, A at 298, and so on -- 150 each. That
+  the sides alternate rather than move at once is the whole reason
+  `game.safety`'s contested cells matter: the opponent always answers our
+  move before we get another one.
+* Snakes only ever grow. Nothing shrinks a tail, so a snake's length is
+  always 3 + whatever it has eaten, and a pocket of N free cells is worth
+  exactly N more turns of life.
+* Scoring: +1 for surviving a turn, +100 for eating. Dying costs the dead
+  snake 500 and pays the survivor 1000 -- a 1500-point swing, or fifteen
+  pieces of food, which is why `bot.tactics` spends so much of its
+  attention on not dying.
+
+Run a comparison with:
+
+    python -m training.arena tactical greedy --games 200
+"""
+from __future__ import annotations
+
+import argparse
+import random
+from dataclasses import dataclass, field
+
+from bot.strategy import GreedyStrategy, LookaheadStrategy, Strategy, TrapDetectionStrategy
+from bot.tactics import TacticalStrategy
+from game.direction import Direction, step
+from game.state import TurnState
+
+ROWS = COLS = 15
+FOOD_ON_BOARD = 3
+TOTAL_MOVES = 300
+
+TURN_POINTS = 1
+FOOD_POINTS = 100
+DEATH_PENALTY = -500
+SURVIVOR_BONUS = 1000
+
+SIDES = ("A", "B")
+_OTHER = {"A": "B", "B": "A"}
+
+STRATEGIES = {
+    "tactical": TacticalStrategy,
+    "greedy": GreedyStrategy,
+    "trap": TrapDetectionStrategy,
+    "lookahead": LookaheadStrategy,
+}
+
+
+@dataclass
+class SnakeGame:
+    """One game in progress: both bodies (head first), the food, the
+    scores, and how many moves are left across both players."""
+
+    rng: random.Random
+    bodies: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
+    scores: dict[str, int] = field(default_factory=lambda: {"A": 0, "B": 0})
+    food: set[tuple[int, int]] = field(default_factory=set)
+    remaining: int = TOTAL_MOVES
+    dead: str | None = None
+
+    def __post_init__(self) -> None:
+        self.bodies = {
+            "A": [(1, 2), (1, 1), (1, 0)],
+            "B": [(13, 12), (13, 13), (13, 14)],
+        }
+        self._replenish_food()
+
+    @property
+    def occupied(self) -> set[tuple[int, int]]:
+        return set(self.bodies["A"]) | set(self.bodies["B"])
+
+    def length(self, side: str) -> int:
+        return len(self.bodies[side])
+
+    def render(self) -> str:
+        """The board exactly as `your_turn` sends it, borders included."""
+        grid = [[" "] * COLS for _ in range(ROWS)]
+        for row, col in self.food:
+            grid[row][col] = "*"
+        for side in SIDES:
+            self._draw_snake(grid, side)
+        return "\n".join("|" + "".join(row) + "|" for row in grid) + "\n"
+
+    def state_for(self, side: str) -> TurnState:
+        return TurnState.from_event_data(
+            {
+                "game_id": "arena",
+                "turn_token": "arena",
+                "board": self.render(),
+                "side": side,
+                "score_1": self.scores["A"],
+                "score_2": self.scores["B"],
+                "remaining_moves": self.remaining,
+            }
+        )
+
+    def apply(self, side: str, direction: Direction) -> None:
+        """Move `side` one step, killing it if that step is illegal."""
+        body = self.bodies[side]
+        head = step(body[0], direction)
+        if self._is_fatal(head):
+            self.dead = side
+            return
+        self._advance(side, body, head)
+
+    def _is_fatal(self, head: tuple[int, int]) -> bool:
+        row, col = head
+        return not (0 <= row < ROWS and 0 <= col < COLS) or head in self.occupied
+
+    def _advance(self, side: str, body: list[tuple[int, int]], head: tuple[int, int]) -> None:
+        ate = head in self.food
+        self.bodies[side] = [head] + (body if ate else body[:-1])
+        self.scores[side] += TURN_POINTS
+        if ate:
+            self.food.discard(head)
+            self.scores[side] += FOOD_POINTS
+            self._replenish_food()
+
+    def _draw_snake(self, grid: list[list[str]], side: str) -> None:
+        for row, col in self.bodies[side][1:]:
+            grid[row][col] = side.lower()
+        head_row, head_col = self.bodies[side][0]
+        grid[head_row][head_col] = side
+
+    def _replenish_food(self) -> None:
+        free = self._free_cells()
+        self.rng.shuffle(free)
+        while len(self.food) < FOOD_ON_BOARD and free:
+            self.food.add(free.pop())
+
+    def _free_cells(self) -> list[tuple[int, int]]:
+        taken = self.occupied | self.food
+        return [(r, c) for r in range(ROWS) for c in range(COLS) if (r, c) not in taken]
+
+
+@dataclass(frozen=True)
+class GameResult:
+    winner: str  # "A", "B" or "tie"
+    scores: dict[str, int]
+    food: dict[str, int]
+    dead: str | None
+
+
+def play(strategies: dict[str, Strategy], seed: int) -> GameResult:
+    """Play one full game. `strategies` maps "A"/"B" to the strategy
+    controlling that side."""
+    game = SnakeGame(rng=random.Random(seed))
+    side = "A"
+    while game.remaining > 0 and game.dead is None:
+        game.apply(side, strategies[side].choose_direction(game.state_for(side)))
+        game.remaining -= 1
+        side = _OTHER[side]
+    return _result(game)
+
+
+def _result(game: SnakeGame) -> GameResult:
+    scores = _final_scores(game)
+    food = {side: game.length(side) - 3 for side in SIDES}
+    return GameResult(winner=_winner(scores), scores=scores, food=food, dead=game.dead)
+
+
+def _final_scores(game: SnakeGame) -> dict[str, int]:
+    scores = dict(game.scores)
+    if game.dead is not None:
+        scores[game.dead] += DEATH_PENALTY
+        scores[_OTHER[game.dead]] += SURVIVOR_BONUS
+    return scores
+
+
+def _winner(scores: dict[str, int]) -> str:
+    if scores["A"] == scores["B"]:
+        return "tie"
+    return "A" if scores["A"] > scores["B"] else "B"
+
+
+@dataclass
+class MatchResult:
+    """Totals over a run of games, from the first strategy's point of view."""
+
+    games: int = 0
+    wins: int = 0
+    losses: int = 0
+    ties: int = 0
+    deaths: int = 0
+    opponent_deaths: int = 0
+    food: int = 0
+    opponent_food: int = 0
+    score: int = 0
+    opponent_score: int = 0
+
+    @property
+    def win_rate(self) -> float:
+        """Ties count as half a win, as they do in any points table."""
+        return (self.wins + 0.5 * self.ties) / self.games if self.games else 0.0
+
+    @property
+    def margin(self) -> float:
+        """Average points ahead (or behind) per game -- far less noisy
+        than the win rate, so prefer it when comparing two close runs."""
+        return (self.score - self.opponent_score) / self.games if self.games else 0.0
+
+    def __str__(self) -> str:
+        return (
+            f"{self.win_rate:6.1%}  {self.wins}W-{self.losses}L-{self.ties}T  "
+            f"margin {self.margin:+7.0f}  "
+            f"food {self.food / self.games:.1f} vs {self.opponent_food / self.games:.1f}  "
+            f"deaths {self.deaths}/{self.opponent_deaths}"
+        )
+
+
+def run_match(make_a, make_b, games: int = 100, seed: int = 1000) -> MatchResult:
+    """Play `games` games between the two strategies, swapping sides every
+    other game so neither one keeps A's first-move advantage."""
+    result = MatchResult(games=games)
+    for index in range(games):
+        swapped = index % 2 == 1
+        our_side = "B" if swapped else "A"
+        strategies = _seat(make_a(), make_b(), our_side)
+        _record(result, play(strategies, seed + index), our_side)
+    return result
+
+
+def _seat(ours: Strategy, theirs: Strategy, our_side: str) -> dict[str, Strategy]:
+    return {our_side: ours, _OTHER[our_side]: theirs}
+
+
+def _record(result: MatchResult, game: GameResult, our_side: str) -> None:
+    their_side = _OTHER[our_side]
+    _record_outcome(result, game.winner, our_side, their_side)
+    result.deaths += game.dead == our_side
+    result.opponent_deaths += game.dead == their_side
+    result.food += game.food[our_side]
+    result.opponent_food += game.food[their_side]
+    result.score += game.scores[our_side]
+    result.opponent_score += game.scores[their_side]
+
+
+def _record_outcome(result: MatchResult, winner: str, our_side: str, their_side: str) -> None:
+    if winner == our_side:
+        result.wins += 1
+    elif winner == their_side:
+        result.losses += 1
+    else:
+        result.ties += 1
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("first", choices=sorted(STRATEGIES), nargs="?", default="tactical")
+    parser.add_argument("second", choices=sorted(STRATEGIES), nargs="?", default="greedy")
+    parser.add_argument("--games", type=int, default=100)
+    parser.add_argument("--seed", type=int, default=1000)
+    args = parser.parse_args(argv)
+
+    result = run_match(
+        STRATEGIES[args.first], STRATEGIES[args.second], games=args.games, seed=args.seed
+    )
+    print(f"{args.first} vs {args.second}: {result}")
+
+
+if __name__ == "__main__":  # pragma: no cover
+    main()

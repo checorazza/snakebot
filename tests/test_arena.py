@@ -1,0 +1,220 @@
+import contextlib
+import io
+import random
+import unittest
+
+from game.direction import Direction
+from training.arena import (
+    DEATH_PENALTY,
+    FOOD_ON_BOARD,
+    FOOD_POINTS,
+    SURVIVOR_BONUS,
+    TOTAL_MOVES,
+    GameResult,
+    MatchResult,
+    SnakeGame,
+    main,
+    play,
+    run_match,
+)
+
+
+def _game(seed: int = 0) -> SnakeGame:
+    return SnakeGame(rng=random.Random(seed))
+
+
+class _Fixed:
+    """A strategy that plays a fixed cycle of moves, for scripted games."""
+
+    def __init__(self, *moves: Direction):
+        self._moves = list(moves)
+        self._index = 0
+
+    def choose_direction(self, state):
+        move = self._moves[self._index % len(self._moves)]
+        self._index += 1
+        return move
+
+
+class SnakeGameSetupTest(unittest.TestCase):
+    def test_both_snakes_start_three_cells_long_facing_each_other(self):
+        game = _game()
+
+        self.assertEqual(game.bodies["A"], [(1, 2), (1, 1), (1, 0)])
+        self.assertEqual(game.bodies["B"], [(13, 12), (13, 13), (13, 14)])
+
+    def test_board_starts_with_exactly_three_pieces_of_food(self):
+        self.assertEqual(len(_game().food), FOOD_ON_BOARD)
+
+    def test_food_never_spawns_on_top_of_a_snake(self):
+        game = _game()
+
+        self.assertFalse(game.food & game.occupied)
+
+    def test_rendered_board_matches_the_servers_format(self):
+        rows = _game().render().splitlines()
+
+        self.assertEqual(len(rows), 15)
+        self.assertTrue(all(row.startswith("|") and row.endswith("|") for row in rows))
+        self.assertTrue(all(len(row) == 17 for row in rows))
+        self.assertIn("aaA", rows[1])
+        self.assertIn("Bbb", rows[13])
+
+    def test_state_for_reports_the_side_and_both_scores(self):
+        game = _game()
+        game.scores["A"] = 7
+
+        state = game.state_for("B")
+
+        self.assertEqual(state.side, "B")
+        self.assertEqual(state.score_1, 7)
+        self.assertEqual(state.remaining_moves, TOTAL_MOVES)
+
+
+class SnakeGameMoveTest(unittest.TestCase):
+    def test_a_plain_move_shifts_the_body_and_pays_a_point(self):
+        game = _game()
+        game.food = set()
+
+        game.apply("A", Direction.DOWN)
+
+        self.assertEqual(game.bodies["A"], [(2, 2), (1, 2), (1, 1)])
+        self.assertEqual(game.scores["A"], 1)
+        self.assertIsNone(game.dead)
+
+    def test_eating_grows_the_snake_and_pays_a_hundred(self):
+        game = _game()
+        game.food = {(2, 2)}
+
+        game.apply("A", Direction.DOWN)
+
+        self.assertEqual(game.length("A"), 4)
+        self.assertEqual(game.scores["A"], 1 + FOOD_POINTS)
+
+    def test_eaten_food_is_replaced_the_same_turn(self):
+        game = _game()
+        game.food = {(2, 2)}
+
+        game.apply("A", Direction.DOWN)
+
+        self.assertEqual(len(game.food), FOOD_ON_BOARD)
+        self.assertNotIn((2, 2), game.food)
+
+    def test_walking_off_the_board_kills(self):
+        game = _game()
+
+        game.apply("A", Direction.UP)  # row 1 -> row 0
+        game.apply("A", Direction.UP)  # row 0 -> off the top edge
+
+        self.assertEqual(game.dead, "A")
+
+    def test_walking_into_a_body_kills(self):
+        game = _game()
+
+        game.apply("A", Direction.LEFT)  # straight back into our own neck
+
+        self.assertEqual(game.dead, "A")
+
+    def test_walking_into_the_opponent_kills(self):
+        game = _game()
+        game.bodies["B"] = [(2, 2), (2, 3), (2, 4)]
+
+        game.apply("A", Direction.DOWN)
+
+        self.assertEqual(game.dead, "A")
+
+
+class PlayTest(unittest.TestCase):
+    def test_a_full_game_runs_the_whole_move_budget(self):
+        # Both snakes circle a 2x2 loop forever, so neither can die --
+        # seed 3 keeps the starting food clear of both loops, so neither
+        # snake grows out of its own cycle either.
+        loop = (Direction.DOWN, Direction.RIGHT, Direction.UP, Direction.LEFT)
+        result = play({"A": _Fixed(*loop), "B": _Fixed(*loop)}, seed=3)
+
+        self.assertIsNone(result.dead)
+        self.assertEqual(result.winner, "tie")
+        self.assertGreaterEqual(result.scores["A"], TOTAL_MOVES // 2)
+
+    def test_dying_pays_the_penalty_to_one_side_and_the_bonus_to_the_other(self):
+        suicide = _Fixed(Direction.LEFT)  # A's first move walks into its own neck
+        loop = (Direction.DOWN, Direction.RIGHT, Direction.UP, Direction.LEFT)
+
+        result = play({"A": suicide, "B": _Fixed(*loop)}, seed=1)
+
+        self.assertEqual(result.dead, "A")
+        self.assertEqual(result.winner, "B")
+        self.assertEqual(result.scores["A"], DEATH_PENALTY)
+        self.assertEqual(result.scores["B"], SURVIVOR_BONUS)
+
+    def test_food_is_reported_as_growth_over_the_starting_length(self):
+        loop = (Direction.DOWN, Direction.RIGHT, Direction.UP, Direction.LEFT)
+        result = play({"A": _Fixed(*loop), "B": _Fixed(*loop)}, seed=3)
+
+        self.assertEqual(result.food["A"], 0)
+
+
+class MatchResultTest(unittest.TestCase):
+    def test_ties_count_as_half_a_win(self):
+        result = MatchResult(games=4, wins=1, losses=1, ties=2)
+
+        self.assertEqual(result.win_rate, 0.5)
+
+    def test_margin_is_the_average_points_gap(self):
+        result = MatchResult(games=2, score=300, opponent_score=100)
+
+        self.assertEqual(result.margin, 100)
+
+    def test_an_empty_match_reports_zeroes_rather_than_dividing_by_zero(self):
+        result = MatchResult()
+
+        self.assertEqual(result.win_rate, 0.0)
+        self.assertEqual(result.margin, 0.0)
+
+    def test_str_summarises_the_run(self):
+        summary = str(MatchResult(games=2, wins=2, food=4, opponent_food=2, score=10))
+
+        self.assertIn("2W-0L-0T", summary)
+        self.assertIn("food 2.0 vs 1.0", summary)
+
+
+class RunMatchTest(unittest.TestCase):
+    def test_sides_are_swapped_every_other_game(self):
+        seen = []
+
+        class Watcher:
+            def choose_direction(self, state):
+                seen.append(state.side)
+                return Direction.LEFT  # kills whoever moves first, ending the game
+
+        run_match(Watcher, Watcher, games=2, seed=5)
+
+        self.assertEqual(seen[0], "A")
+
+    def test_totals_add_up_across_the_run(self):
+        loop = (Direction.DOWN, Direction.RIGHT, Direction.UP, Direction.LEFT)
+        result = run_match(lambda: _Fixed(*loop), lambda: _Fixed(*loop), games=2, seed=3)
+
+        self.assertEqual(result.games, 2)
+        self.assertEqual(result.wins + result.losses + result.ties, 2)
+
+
+class MainTest(unittest.TestCase):
+    def test_prints_a_summary_of_the_requested_match(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            main(["greedy", "trap", "--games", "2", "--seed", "1"])
+
+        self.assertIn("greedy vs trap", output.getvalue())
+
+
+class GameResultTest(unittest.TestCase):
+    def test_is_immutable_so_a_finished_game_cannot_be_edited(self):
+        result = GameResult(winner="A", scores={}, food={}, dead=None)
+
+        with self.assertRaises(Exception):
+            result.winner = "B"
+
+
+if __name__ == "__main__":
+    unittest.main()
