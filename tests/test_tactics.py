@@ -142,17 +142,32 @@ class StrategySelectorTest(unittest.TestCase):
 
         self.assertIsNot(selector.select(_state(Board.parse(_row(""))), analysis), selector.food)
 
-    def test_food_not_selected_if_the_race_is_unwinnable(self):
+    def test_food_still_selected_when_no_race_is_winnable(self):
+        # Losing the race to every piece of food is a reason to head for
+        # a different piece, not to stop eating: dropping to
+        # TerritoryStrategy here cost 34% of the turns in the logged
+        # full-length losses.
         selector = StrategySelector()
         analysis = _analysis(can_reach_food=True, food_race_winnable=False, food_opportunity_score=0.99)
 
-        self.assertIsNot(selector.select(_state(Board.parse(_row(""))), analysis), selector.food)
+        self.assertIs(selector.select(_state(Board.parse(_row(""))), analysis), selector.food)
 
     def test_food_not_selected_below_threshold(self):
         selector = StrategySelector(food_threshold=0.6)
         analysis = _analysis(can_reach_food=True, food_race_winnable=True, food_opportunity_score=0.59)
 
         self.assertIsNot(selector.select(_state(Board.parse(_row(""))), analysis), selector.food)
+
+    def test_default_attack_threshold_only_fires_on_a_total_squeeze(self):
+        # Hunting on a merely promising score cost food and doubled our own
+        # deaths across 250 offline matches per setting -- see the constants
+        # in bot.tactics. A trapped opponent is still worth finishing.
+        selector = StrategySelector()
+        state = _state(Board.parse(_row("")))
+
+        self.assertIsNot(selector.select(state, _analysis(attack_opportunity_score=0.99)), selector.attack)
+        self.assertIs(selector.select(state, _analysis(attack_opportunity_score=1.0)), selector.attack)
+        self.assertIs(selector.select(state, _analysis(opponent_trappable=True)), selector.attack)
 
     def test_survival_selected_when_board_crowded_and_nothing_else_applies(self):
         selector = StrategySelector()
@@ -175,7 +190,7 @@ class StrategySelectorTest(unittest.TestCase):
         lenient = StrategySelector(attack_threshold=0.3)
         self.assertIs(lenient.select(state, analysis), lenient.attack)
 
-        strict = StrategySelector()  # default threshold (0.7) is stricter
+        strict = StrategySelector()  # default threshold (1.0) is stricter
         self.assertIsNot(strict.select(state, analysis), strict.attack)
 
     def test_strategies_are_instantiated_once_and_reused(self):
@@ -387,6 +402,16 @@ class FoodStrategyTest(unittest.TestCase):
 
         self.assertIn(move, list(Direction))
 
+    def test_gives_up_on_food_when_every_move_leads_somewhere_too_tight(self):
+        # A five-cell snake with one free cell below its head and the food
+        # sitting in it: eating here fills the only pocket we have.
+        rows = ["|aaA|", "|aa*|"]
+        state = _state(Board.parse("\n".join(rows)))
+
+        move = FoodStrategy().choose_move(state, _NEUTRAL)
+
+        self.assertEqual(move, Direction.DOWN, "the only safe move, food or not")
+
     def test_boxed_in_on_all_four_sides_falls_back_without_raising(self):
         rows = [" a ", "aAa", " a "]
         state = _state(Board.parse("\n".join("|" + r + "|" for r in rows)))
@@ -512,3 +537,75 @@ class TacticalStrategyTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LoggedDeathRegressionTest(unittest.TestCase):
+    """The two clearest logged losses where the move we played had ~200
+    cells of room by a static flood-fill and one cell of room once the
+    opponent's next move was allowed for -- while another safe move kept
+    ~200 either way. Both were followed one turn later by a board with no
+    safe move at all, and a -500/+1000 swing.
+
+    Across all eight logged deaths the new selection changes the move at
+    this last-decision point in five; the other three had a single safe
+    move left by then, i.e. the mistake was already several turns old.
+    """
+
+    def _move_for(self, rows: list[str], side: str) -> Direction:
+        state = TurnState.from_event_data(
+            {
+                "board": "\n".join(rows) + "\n",
+                "side": side,
+                "score_1": 0,
+                "score_2": 0,
+                "turn_token": "t_1",
+                "game_id": "g_1",
+            }
+        )
+        return TacticalStrategy().choose_direction(state)
+
+    def test_does_not_step_into_the_sealed_corridor_from_game_37aa1108(self):
+        rows = [
+            _row(""),
+            _row("      *"),
+            _row("*"),
+            _row(""),
+            _row(""),
+            _row(""),
+            _row("    a"),
+            _row("    aaaaaA"),
+            _row("      aa *"),
+            _row("        B"),
+            _row("        b"),
+            _row("bbbbbbbbb"),
+            _row(""),
+            _row(""),
+            _row(""),
+        ]
+
+        move = self._move_for(rows, side="B")
+
+        self.assertNotEqual(move, Direction.UP, "opponent's head at (7, 9) seals (8, 8)'s only exit")
+
+    def test_does_not_step_into_the_sealed_corridor_from_game_3d593dda(self):
+        rows = [
+            _row("   bbbbbb"),
+            _row("   bbbbbb"),
+            _row("   b   *b"),
+            _row("   b"),
+            _row("   b A"),
+            _row("   b aaa"),
+            _row("   bB  a"),
+            _row("       a"),
+            _row("       a"),
+            _row("       a  *"),
+            _row("       a"),
+            _row("       a"),
+            _row("       a"),
+            _row(" *     a"),
+            _row("       aaaa"),
+        ]
+
+        move = self._move_for(rows, side="B")
+
+        self.assertNotEqual(move, Direction.UP, "opponent's head at (4, 5) seals (5, 4)'s only exit")

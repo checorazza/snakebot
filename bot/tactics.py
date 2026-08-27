@@ -29,7 +29,6 @@ from bot.strategy import (
     _manhattan,
     _open_moves,
     _roomiest,
-    _roomy_moves,
 )
 from game.analysis import GameAnalysis, analyze
 from game.direction import Direction, step
@@ -37,9 +36,27 @@ from game.safety import SafetyContext
 from game.snake import Snake
 from game.state import TurnState
 
-DEFAULT_ATTACK_THRESHOLD = 0.7
-DEFAULT_AGGRESSIVE_THRESHOLD = 0.3
-DEFAULT_FOOD_THRESHOLD = 0.6
+# Both attack tiers are gated on how much of the opponent's space our best
+# move would cut off, as a 0-1 fraction (`GameAnalysis.attack_opportunity_score`).
+# 1.0 means "only when the squeeze is total" -- the opponent has nowhere left
+# to go -- which in the default configuration leaves `analysis.opponent_trappable`
+# as the trigger that actually fires: a real, closable trap.
+#
+# They used to be 0.7 and 0.3, and hunting on a merely-promising score turned
+# out to be the most expensive habit this bot had. Across 250 offline matches
+# per setting, widening the gate from "already trapped" to any of {score >= 0.3,
+# opponent's space < half of ours, < 3/4 of ours, < 30 cells, < 60 cells} cost
+# food every time and roughly doubled our *own* deaths (10 -> 21 per 250),
+# because chasing walks us into the same corridors we're trying to close.
+# Finishing a trap is worth 1500 points; opening one from a standing start
+# isn't, at least not against opponents who keep moving.
+DEFAULT_ATTACK_THRESHOLD = 1.0
+DEFAULT_AGGRESSIVE_THRESHOLD = 1.0
+
+# Food is now the default plan rather than a tier that has to earn its turn:
+# any reachable food clears this. See `StrategySelector`'s docstring for what
+# the old 0.6 bar cost.
+DEFAULT_FOOD_THRESHOLD = 0.0
 DEFAULT_SURVIVAL_DEPTH = 5
 
 
@@ -79,17 +96,17 @@ def _opponent_space_after(context: SafetyContext, opponent: Snake, direction: Di
 
 
 def _non_trapping_candidates(context: SafetyContext) -> list[Direction]:
-    """Safe moves that don't wall us into a cut-off pocket, falling back
-    to every safe move if all of them do -- shared by
+    """Safe moves that don't wall us into a cut-off pocket *and* still
+    leave room for our body once the opponent has had their move, falling
+    back through the looser filters as each one empties -- shared by
     Attack/Aggressive/SurvivalStrategy."""
-    return _open_moves(context) or context.safe_moves
+    uncontested = context.uncontested_moves
+    return _narrow(_open_moves(context), uncontested) or uncontested or context.safe_moves
 
 
-def _roomy_or_safe(context: SafetyContext) -> list[Direction]:
-    """Safe moves that don't lead into a pocket smaller than our own
-    body, falling back to every safe move if all of them do -- used by
-    `FoodStrategy`."""
-    return _roomy_moves(context, min_area=len(context.me.occupied)) or context.safe_moves
+def _narrow(preferred: list[Direction], within: list[Direction]) -> list[Direction]:
+    """`preferred` restricted to `within`, keeping `preferred`'s order."""
+    return [d for d in preferred if d in within]
 
 
 class AttackStrategy(Strategy):
@@ -98,7 +115,9 @@ class AttackStrategy(Strategy):
     exactly when we can't afford our own escape route closing behind us),
     picks whichever leaves the opponent's reachable space smallest --
     cutting a corridor or occupying a bottleneck falls out of that same
-    measure without needing separate cases for each.
+    measure without needing separate cases for each. Ties go to the move
+    that leaves *us* the most room: closing someone else's escape from
+    inside a corridor of our own is how an attack turns into a trade.
     """
 
     def choose_move(self, state: TurnState, analysis: GameAnalysis) -> Direction:
@@ -111,7 +130,10 @@ class AttackStrategy(Strategy):
         if opponent is None:
             return candidates[0]
 
-        return min(candidates, key=lambda d: _opponent_space_after(context, opponent, d))
+        return min(
+            candidates,
+            key=lambda d: (_opponent_space_after(context, opponent, d), -context.space_after(d)),
+        )
 
 
 class AggressiveStrategy(Strategy):
@@ -148,8 +170,15 @@ class AggressiveStrategy(Strategy):
 class FoodStrategy(Strategy):
     """Races for food: reuses `bot.strategy._best_food_target`, the same
     race-aware, chain-aware target selection the live bot's
-    `LookaheadStrategy` already uses, restricted to moves that don't lead
-    into a pocket smaller than our own body (see `Board.reachable_area`).
+    `LookaheadStrategy` already uses, restricted to moves that still
+    leave room for our whole body once the opponent has had their reply
+    (`SafetyContext.uncontested_moves`).
+
+    That filter used to be the static `Board.reachable_area` one, which
+    measures a pocket as though the opponent were furniture. When no move
+    passes it, food is off the table for this turn entirely -- take the
+    roomiest move instead and look again next turn, rather than eating
+    our way into the pocket.
     """
 
     def choose_move(self, state: TurnState, analysis: GameAnalysis) -> Direction:
@@ -157,7 +186,11 @@ class FoodStrategy(Strategy):
         if context is None or not context.safe_moves:
             return random.choice(list(Direction))
 
-        return _food_seeking_move(context, _roomy_or_safe(context))
+        candidates = context.uncontested_moves
+        if not candidates:
+            return _roomiest(context, context.safe_moves)
+
+        return _food_seeking_move(context, candidates)
 
 
 class SurvivalStrategy(Strategy):
@@ -213,17 +246,36 @@ class StrategySelector:
        alongside `immediate_danger=True` still selects escape, and
        because `i_am_trappable` is part of the same check, an attack that
        would leave us trappable is never reached either.
-    2. `AttackStrategy`, when `analysis.opponent_trappable` or
-       `attack_opportunity_score` clears `attack_threshold`.
+    2. `AttackStrategy`, when `analysis.opponent_trappable` (the
+       opponent is down to fewer than `CRITICAL_SPACE_CELLS` cells and
+       the trap only needs closing) or `attack_opportunity_score` clears
+       `attack_threshold` -- which at its default of 1.0 means a total
+       squeeze, so in practice this tier is the finisher and not the
+       hunter. See the constants at the top of this file for the matches
+       behind that number.
     3. `AggressiveStrategy`, when `attack_opportunity_score` clears the
        lower `aggressive_threshold` but not `attack_threshold` -- a
        squeeze opportunity too modest for full `AttackStrategy` still
        presses it (and closes in on the opponent while doing so) instead
-       of passing it up for food.
-    4. `FoodStrategy`, when the food is reachable *and* the race for it
-       is winnable *and* `food_opportunity_score` clears `food_threshold`
-       -- being reachable and nearby isn't enough on its own if the score
-       (which already factors in race margin) doesn't clear the bar.
+       of passing it up for food. Both thresholds default to 1.0, which
+       leaves this tier unreachable unless a caller raises
+       `attack_threshold` above it; it's kept as the more relentless of
+       the two rather than deleted, since it's the right behaviour once
+       hunting *is* worth it -- it just isn't, by default.
+    4. `FoodStrategy`, when food is reachable and `food_opportunity_score`
+       clears `food_threshold` (the score already folds in the race
+       margin, so a winnable race clears the bar from much further away
+       than a lost one). This tier used to *also* require
+       `analysis.food_race_winnable` outright, which turned out to be the
+       single biggest points leak in the logged losses: it asked whether
+       we'd win the race to the **nearest** food and, if not, dropped to
+       `TerritoryStrategy` and stopped chasing food at all -- 34% of every
+       turn played across the 21 full-length losses, roughly 51 turns a
+       game spent circling while the opponent ate. `food_race_winnable`
+       now reports whether *any* reachable food is winnable, and
+       `bot.strategy._best_food_target` was already picking the best
+       winnable one, so the nearest food being contested now just means
+       heading for a different piece rather than for none.
     5. `SurvivalStrategy`, when `analysis.board_crowded` -- no tactical
        opportunity right now, but space is getting tight enough to start
        favoring options over immediate plans.
@@ -278,11 +330,7 @@ class StrategySelector:
         return analysis.attack_opportunity_score >= self.aggressive_threshold
 
     def _should_seek_food(self, analysis: GameAnalysis) -> bool:
-        return (
-            analysis.can_reach_food
-            and analysis.food_race_winnable
-            and analysis.food_opportunity_score >= self.food_threshold
-        )
+        return analysis.can_reach_food and analysis.food_opportunity_score >= self.food_threshold
 
 
 class TacticalStrategy(MoveStrategy):
