@@ -13,9 +13,9 @@ challenge documentation, which doesn't spell the Snake variant out:
   the sides alternate rather than move at once is the whole reason
   `game.safety`'s contested cells matter: the opponent always answers our
   move before we get another one.
-* Snakes only ever grow. Nothing shrinks a tail, so a snake's length is
-  always 3 + whatever it has eaten, and a pocket of N free cells is worth
-  exactly N more turns of life.
+* A snake's tail advances every move, and its length only ever goes up:
+  it keeps the tail cell on the move that eats, and never shrinks. Length
+  is therefore always 3 + whatever it has eaten.
 * Scoring: +1 for surviving a turn, +100 for eating. Dying costs the dead
   snake 500 and pays the survivor 1000 -- a 1500-point swing, or fifteen
   pieces of food, which is why `bot.tactics` spends so much of its
