@@ -33,9 +33,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from game.bodies import Body, order_body
 from game.board import Board
 from game.direction import Direction, step
-from game.montecarlo import approximate_body_order
 from game.safety import SafetyContext
 
 Cell = tuple[int, int]
@@ -71,12 +71,11 @@ _UNREACHABLE = float("inf")
 @dataclass(frozen=True)
 class Position:
     """A board plus both snakes, cheap enough to rebuild a few dozen times
-    a turn. Bodies are head-first; `theirs` is None once the opponent is
-    gone."""
+    a turn. `theirs` is None once the opponent is gone."""
 
     board: Board
-    mine: tuple[Cell, ...]
-    theirs: tuple[Cell, ...] | None
+    mine: Body
+    theirs: Body | None
     food: frozenset[Cell]
 
     @property
@@ -88,27 +87,23 @@ class Position:
         opponent = context.opponent
         return cls(
             board=context.board,
-            mine=tuple(approximate_body_order(context.me.head, context.me.occupied)),
-            theirs=(
-                tuple(approximate_body_order(opponent.head, opponent.occupied))
-                if opponent
-                else None
-            ),
+            mine=order_body(context.me.head, context.me.occupied),
+            theirs=order_body(opponent.head, opponent.occupied) if opponent else None,
             food=frozenset(context.board.food_positions()),
         )
 
 
-def _stepped(body: tuple[Cell, ...], direction: Direction, food: frozenset[Cell]) -> tuple[tuple[Cell, ...], bool]:
+def _stepped(body: Body, direction: Direction, food: frozenset[Cell]) -> tuple[Body, bool]:
     """The body after moving one step, and whether that step ate.
 
     The tail cell is released on an ordinary move and kept when the step
-    eats -- which is the only way a snake ever gets longer here. Length
-    is therefore always 3 + whatever it has eaten, confirmed against
-    every logged match.
+    eats -- the only way a snake ever gets longer here -- except that a
+    body whose ordering wasn't forced by the board keeps every cell, since
+    we don't know which one the tail is (see `game.bodies`).
     """
-    head = step(body[0], direction)
+    head = step(body.head, direction)
     ate = head in food
-    return ((head,) + body if ate else (head,) + body[:-1]), ate
+    return body.stepped(head, ate), ate
 
 
 class TwoPlySearch:
@@ -139,7 +134,7 @@ class TwoPlySearch:
         one -- `Position.blocked` is the same set `safe_moves` filtered on."""
         mine, ate = _stepped(position.mine, direction, position.food)
         gained = FOOD_SCORE if ate else 0.0
-        after = Position(position.board, mine, position.theirs, position.food - {mine[0]})
+        after = Position(position.board, mine, position.theirs, position.food - {mine.head})
         if position.theirs is None:
             return gained + self._evaluate(after)
         return gained + self._reply_value(after)
@@ -157,16 +152,16 @@ class TwoPlySearch:
     def _after_reply(self, position: Position, direction: Direction) -> float | None:
         """`None` for a reply that kills the opponent -- they won't play it."""
         theirs, _ = _stepped(position.theirs, direction, position.food)
-        blocked = frozenset(position.mine) | frozenset(position.theirs[:-1])
-        if _dies(position.board, theirs[0], blocked):
+        blocked = frozenset(position.mine) | frozenset(theirs.cells[1:])
+        if _dies(position.board, theirs.head, blocked):
             return None
         return self._evaluate(
-            Position(position.board, position.mine, theirs, position.food - {theirs[0]})
+            Position(position.board, position.mine, theirs, position.food - {theirs.head})
         )
 
     def _evaluate(self, position: Position) -> float:
         board, blocked = position.board, position.blocked
-        reach = board.distances_from(position.mine[0], blocked)
+        reach = board.distances_from(position.mine.head, blocked)
         if len(reach) < len(position.mine):
             return _doomed(len(reach), len(position.mine))
 
@@ -195,8 +190,8 @@ def _distance_to_food(position: Position, reach: dict[Cell, int], blocked: froze
     chain-aware target selection the one-step strategies use."""
     from bot.strategy import _best_food_target  # circular at module level
 
-    head = position.mine[0]
-    their_head = position.theirs[0] if position.theirs else None
+    head = position.mine.head
+    their_head = position.theirs.head if position.theirs else None
     target = _best_food_target(position.board, head, their_head, blocked)
     if target is None:
         return 0
@@ -213,5 +208,5 @@ def _territory(position: Position, reach: dict[Cell, int], blocked: frozenset[Ce
     """
     if position.theirs is None:
         return len(reach)
-    theirs = position.board.distances_from(position.theirs[0], blocked)
+    theirs = position.board.distances_from(position.theirs.head, blocked)
     return sum(1 for cell, steps in reach.items() if steps < theirs.get(cell, _UNREACHABLE))

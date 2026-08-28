@@ -3,6 +3,7 @@ import unittest
 from game.board import Board
 from game.direction import Direction
 from game.safety import SafetyContext
+from game.bodies import Body
 from game.search import (
     DEATH_SCORE,
     KILL_SCORE,
@@ -18,7 +19,7 @@ def _row(content: str, width: int = 15) -> str:
     return "|" + content.ljust(width) + "|"
 
 
-def _context(rows: list[str], side: str = "A") -> SafetyContext:
+def _context_for(rows: list[str], side: str = "A") -> SafetyContext:
     state = TurnState(
         game_id="g_1", turn_token="t_1", board=Board.parse("\n".join(rows)),
         side=side, score_1=0, score_2=0,
@@ -26,18 +27,27 @@ def _context(rows: list[str], side: str = "A") -> SafetyContext:
     return SafetyContext.for_turn(state)
 
 
+_context = _context_for
+
+
 class SteppedTest(unittest.TestCase):
     def test_a_move_without_food_keeps_the_same_length(self):
-        body, ate = _stepped(((1, 1), (1, 0)), Direction.RIGHT, frozenset())
+        body, ate = _stepped(Body(((1, 1), (1, 0)), True), Direction.RIGHT, frozenset())
 
-        self.assertEqual(body, ((1, 2), (1, 1)))
+        self.assertEqual(body.cells, ((1, 2), (1, 1)))
         self.assertFalse(ate)
 
     def test_eating_grows_the_snake_rather_than_shifting_it(self):
-        body, ate = _stepped(((1, 1), (1, 0)), Direction.RIGHT, frozenset({(1, 2)}))
+        body, ate = _stepped(Body(((1, 1), (1, 0)), True), Direction.RIGHT, frozenset({(1, 2)}))
 
-        self.assertEqual(body, ((1, 2), (1, 1), (1, 0)))
+        self.assertEqual(body.cells, ((1, 2), (1, 1), (1, 0)))
         self.assertTrue(ate)
+
+    def test_an_unordered_body_keeps_every_cell_rather_than_guess_a_tail(self):
+        body, ate = _stepped(Body(((1, 1), (1, 0)), False), Direction.RIGHT, frozenset())
+
+        self.assertEqual(body.cells, ((1, 2), (1, 1), (1, 0)))
+        self.assertFalse(body.ordered)
 
 
 class DoomedTest(unittest.TestCase):
@@ -52,15 +62,16 @@ class DoomedTest(unittest.TestCase):
 class PositionTest(unittest.TestCase):
     def test_blocked_covers_both_snakes(self):
         position = Position(
-            board=Board.parse(_row("")), mine=((0, 0), (0, 1)), theirs=((0, 5),),
-            food=frozenset(),
+            board=Board.parse(_row("")), mine=Body(((0, 0), (0, 1)), True),
+            theirs=Body(((0, 5),), True), food=frozenset(),
         )
 
         self.assertEqual(position.blocked, frozenset({(0, 0), (0, 1), (0, 5)}))
 
     def test_blocked_is_just_us_when_the_opponent_is_gone(self):
         position = Position(
-            board=Board.parse(_row("")), mine=((0, 0),), theirs=None, food=frozenset()
+            board=Board.parse(_row("")), mine=Body(((0, 0),), True), theirs=None,
+            food=frozenset(),
         )
 
         self.assertEqual(position.blocked, frozenset({(0, 0)}))
@@ -68,8 +79,8 @@ class PositionTest(unittest.TestCase):
     def test_from_context_reads_both_bodies_head_first(self):
         position = Position.from_context(_context([_row("aaA"), _row(""), _row("Bbb")]))
 
-        self.assertEqual(position.mine[0], (0, 2))
-        self.assertEqual(position.theirs[0], (2, 0))
+        self.assertEqual(position.mine.head, (0, 2))
+        self.assertEqual(position.theirs.head, (2, 0))
 
 
 class BestMoveTest(unittest.TestCase):
@@ -129,3 +140,37 @@ class ReplyValueTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CoiledBodyRegressionTest(unittest.TestCase):
+    """The position from game_Cobra_vs_mibot_winner-Cobra_f91ba6b0.
+
+    Our snake is coiled tightly enough that its body touches itself, so
+    walking it by adjacency named the wrong tail (see `game.bodies`).
+    Releasing that wrong cell made LEFT -- a one-cell pocket -- look like
+    it opened onto 196 cells, and the bot preferred it to RIGHT's 194
+    genuinely free ones. It was dead two turns later.
+    """
+
+    def _context(self):
+        rows = [
+            _row(""), _row(""), _row("       *"), _row(""), _row("  *"), _row(""),
+            _row("           aa"), _row("          aa"), _row("          aaaaa"),
+            _row("          Aaaaa"), _row("   bbb"), _row(" * b B  b"),
+            _row("   bbbbbb"), _row("   bb"), _row("   bb"),
+        ]
+        return _context_for(rows, side="B")
+
+    def test_the_coiled_body_is_not_trusted_to_name_its_own_tail(self):
+        self.assertFalse(Position.from_context(self._context()).mine.ordered)
+
+    def test_the_one_cell_pocket_is_scored_as_the_death_it_is(self):
+        context = self._context()
+        position = Position.from_context(context)
+        search = TwoPlySearch()
+
+        self.assertLess(search._value(position, Direction.LEFT), DEATH_SCORE / 2)
+        self.assertGreater(search._value(position, Direction.RIGHT), 0)
+
+    def test_the_bot_no_longer_plays_the_move_that_killed_it(self):
+        self.assertEqual(TwoPlySearch().best_move(self._context()), Direction.RIGHT)
