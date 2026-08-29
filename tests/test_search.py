@@ -1,9 +1,9 @@
 import unittest
 
+from game.bodies import Body
 from game.board import Board
 from game.direction import Direction
 from game.safety import SafetyContext
-from game.bodies import Body
 from game.search import (
     DEATH_SCORE,
     KILL_SCORE,
@@ -19,15 +19,12 @@ def _row(content: str, width: int = 15) -> str:
     return "|" + content.ljust(width) + "|"
 
 
-def _context_for(rows: list[str], side: str = "A") -> SafetyContext:
+def _context(rows: list[str], side: str = "A") -> SafetyContext:
     state = TurnState(
         game_id="g_1", turn_token="t_1", board=Board.parse("\n".join(rows)),
         side=side, score_1=0, score_2=0,
     )
     return SafetyContext.for_turn(state)
-
-
-_context = _context_for
 
 
 class SteppedTest(unittest.TestCase):
@@ -138,10 +135,6 @@ class ReplyValueTest(unittest.TestCase):
         self.assertLessEqual(fearful, hopeful)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class CoiledBodyRegressionTest(unittest.TestCase):
     """The position from game_Cobra_vs_mibot_winner-Cobra_f91ba6b0.
 
@@ -152,20 +145,20 @@ class CoiledBodyRegressionTest(unittest.TestCase):
     genuinely free ones. It was dead two turns later.
     """
 
-    def _context(self):
+    def _board(self):
         rows = [
             _row(""), _row(""), _row("       *"), _row(""), _row("  *"), _row(""),
             _row("           aa"), _row("          aa"), _row("          aaaaa"),
             _row("          Aaaaa"), _row("   bbb"), _row(" * b B  b"),
             _row("   bbbbbb"), _row("   bb"), _row("   bb"),
         ]
-        return _context_for(rows, side="B")
+        return _context(rows, side="B")
 
     def test_the_coiled_body_is_not_trusted_to_name_its_own_tail(self):
-        self.assertFalse(Position.from_context(self._context()).mine.ordered)
+        self.assertFalse(Position.from_context(self._board()).mine.ordered)
 
     def test_the_one_cell_pocket_is_scored_as_the_death_it_is(self):
-        context = self._context()
+        context = self._board()
         position = Position.from_context(context)
         search = TwoPlySearch()
 
@@ -173,4 +166,8 @@ class CoiledBodyRegressionTest(unittest.TestCase):
         self.assertGreater(search._value(position, Direction.RIGHT), 0)
 
     def test_the_bot_no_longer_plays_the_move_that_killed_it(self):
-        self.assertEqual(TwoPlySearch().best_move(self._context()), Direction.RIGHT)
+        self.assertEqual(TwoPlySearch().best_move(self._board()), Direction.RIGHT)
+
+
+if __name__ == "__main__":
+    unittest.main()
