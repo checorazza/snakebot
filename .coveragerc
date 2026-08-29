@@ -23,11 +23,13 @@ omit =
 
     # Thin entry-point scripts: argument parsing and wiring real
     # dependencies together (a live websocket connection, an actual GUI
-    # or its headless fallback). Nothing here is meaningfully unit-testable
-    # without reimplementing an integration test of the whole app; verified
-    # by actually running them instead.
+    # or its headless fallback, an HTTP session against the real site).
+    # Nothing here is meaningfully unit-testable without reimplementing an
+    # integration test of the whole app; verified by actually running them
+    # instead.
     main.py
     view_log.py
+    lanzar_desafios.py
 
 [report]
 precision = 1
