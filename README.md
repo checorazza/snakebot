@@ -20,6 +20,16 @@ Una buena jugada de Snake no consiste simplemente en acercarse a la comida; cons
 
 El bot analiza cada turno y puede adoptar distintos comportamientos según el estado de la partida.
 
+# Documentación
+
+La carpeta [`docs/`](docs/) explica el proyecto por dentro:
+
+- [Reglas del juego y protocolo](docs/reglas-del-juego.md)
+- [Arquitectura](docs/arquitectura.md)
+- [El algoritmo](docs/algoritmo.md)
+- [Entrenamiento y medición](docs/entrenamiento.md)
+- [Desarrollo](docs/desarrollo.md)
+
 # Ejecución
 
 1. Clone este repositorio `git clone https://github.com/checorazza/snakebot`
