@@ -11,21 +11,10 @@ class Direction(str, Enum):
     RIGHT = "right"
 
     @property
-    def opposite(self) -> "Direction":
-        return _OPPOSITES[self]
-
-    @property
     def delta(self) -> tuple[int, int]:
         """(row, col) offset applied by moving one step in this direction."""
         return _DELTAS[self]
 
-
-_OPPOSITES = {
-    Direction.UP: Direction.DOWN,
-    Direction.DOWN: Direction.UP,
-    Direction.LEFT: Direction.RIGHT,
-    Direction.RIGHT: Direction.LEFT,
-}
 
 _DELTAS = {
     Direction.UP: (-1, 0),
