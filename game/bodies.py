@@ -5,13 +5,12 @@ tail -- but the order is what says which cell the snake *releases* on its
 next ordinary move, and therefore whether the gap it is about to squeeze
 into is a gap at all.
 
-`game.montecarlo.approximate_body_order` reconstructs the order by walking
-outward from the head through adjacent occupied cells. Its docstring calls
-that "normally exact... whenever the body really is a simple path -- which
-it always is in practice", and the first half is true. The second half is
-not: a snake's path never *overlaps* itself, but it very often runs
-alongside itself, and two cells that touch on the board needn't be
-consecutive along the snake. The walk then cuts the corner.
+The obvious reconstruction -- walk outward from the head through adjacent
+occupied cells -- is exact whenever the body really is a simple path, and
+tempting to assume it always is. It isn't: a snake's path never *overlaps*
+itself, but it very often runs alongside itself, and two cells that touch
+on the board needn't be consecutive along the snake. The walk then cuts
+the corner.
 
 Checked against every logged match -- comparing the reconstructed tail to
 the cell the snake actually vacated on its next move -- that walk names the
