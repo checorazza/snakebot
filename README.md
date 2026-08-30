@@ -41,6 +41,5 @@ Entre sus principales funcionalidades se encuentran:
 - Ataque basado en reducción del espacio del oponente.
 - Estrategia territorial.
 - Simulación de múltiples futuros.
-- Simulación Monte Carlo.
 
 <img src='https://media.tenor.com/XZikH8IpZyIAAAAi/alendadoheroi-dumativa.gif'>
