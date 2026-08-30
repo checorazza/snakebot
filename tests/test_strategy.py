@@ -1,11 +1,8 @@
-import random
 import unittest
 
 from bot.strategy import (
     GreedyStrategy,
     LookaheadStrategy,
-    MonteCarloStrategy,
-    RandomStrategy,
     TrapDetectionStrategy,
     _food_seeking_move,
     _roomiest,
@@ -18,20 +15,6 @@ from game.state import TurnState
 
 def _row(content: str, width: int = 15) -> str:
     return "|" + content.ljust(width) + "|"
-
-
-class RandomStrategyTest(unittest.TestCase):
-    def test_returns_a_valid_direction(self):
-        state = TurnState(
-            game_id="g_1",
-            turn_token="t_1",
-            board=Board.parse("...\n...\n..."),
-            side="N",
-            score_1=0,
-            score_2=0,
-        )
-        direction = RandomStrategy().choose_direction(state)
-        self.assertIn(direction, list(Direction))
 
 
 class GreedyStrategyTest(unittest.TestCase):
@@ -599,107 +582,6 @@ class LookaheadStrategyTest(unittest.TestCase):
         direction = LookaheadStrategy().choose_direction(state)
 
         self.assertEqual(direction, Direction.RIGHT)
-
-
-class MonteCarloStrategyTest(unittest.TestCase):
-    def test_rejects_non_positive_max_depth_or_simulations(self):
-        with self.assertRaises(ValueError):
-            MonteCarloStrategy(max_depth=0)
-        with self.assertRaises(ValueError):
-            MonteCarloStrategy(simulations_per_move=0)
-
-    def test_avoids_a_sealed_room_favored_by_random_rollouts(self):
-        # A 2x2 room at (0,0),(0,1),(1,0),(1,1) walled off by our own
-        # 5-segment body -- head(0,2)-(1,2)-(2,2)-(2,1)-(2,0) -- with open
-        # board to the right. Rolling out random-but-safe play from both
-        # candidates shows a real gap: entering the room means a length-5
-        # snake bouncing around 4 cells, prone to self-collision within
-        # the horizon; the open side has room to spare. Seeded for a
-        # reproducible outcome (Monte Carlo is inherently statistical).
-        def _row_with(markers: dict[int, str], width: int = 8) -> str:
-            chars = ["."] * width
-            for col, ch in markers.items():
-                chars[col] = ch
-            return "|" + "".join(chars) + "|"
-
-        rows = [_row_with({}) for _ in range(8)]
-        rows[0] = _row_with({2: "A"})
-        rows[1] = _row_with({2: "a"})
-        rows[2] = _row_with({0: "a", 1: "a", 2: "a"})
-        board = Board.parse("\n".join(rows))
-        state = TurnState(
-            game_id="g_1", turn_token="t_1", board=board, side="A", score_1=0, score_2=0
-        )
-
-        strategy = MonteCarloStrategy(max_depth=20, simulations_per_move=300, rng=random.Random(5))
-
-        direction = strategy.choose_direction(state)
-
-        self.assertNotEqual(direction, Direction.LEFT, "would enter the sealed 2x2 room")
-        self.assertEqual(direction, Direction.RIGHT)
-
-    def test_does_not_repeat_the_self_collision_from_game_0ceb7cf0(self):
-        rows = [
-            _row(""),
-            _row(""),
-            _row("  a"),
-            _row("  a"),
-            _row("  A"),
-            _row(""),
-            _row(""),
-            _row("        *"),
-            _row(""),
-            _row("            *"),
-            _row(""),
-            _row(""),
-            _row(""),
-            _row("           bb"),
-            _row("      *    B"),
-        ]
-        data = {
-            "board": "\n".join(rows) + "\n",
-            "rows": 15,
-            "cols": 15,
-            "side": "B",
-            "player_1": "Vibora",
-            "score_1": 3,
-            "player_2": "mibotdos",
-            "score_2": 2,
-            "turn_token": "t_1",
-            "game_id": "g_1",
-        }
-        state = TurnState.from_event_data(data)
-
-        direction = MonteCarloStrategy(
-            max_depth=20, simulations_per_move=20, rng=random.Random(0)
-        ).choose_direction(state)
-
-        self.assertNotEqual(direction, Direction.UP, "would crash into our own body at (13, 11)")
-
-    def test_boxed_in_on_all_four_sides_falls_back_without_raising(self):
-        rows = [" a ", "aAa", " a "]
-        board = Board.parse("\n".join("|" + r + "|" for r in rows))
-        state = TurnState(
-            game_id="g_1", turn_token="t_1", board=board, side="A", score_1=0, score_2=0
-        )
-
-        direction = MonteCarloStrategy(simulations_per_move=5, rng=random.Random(0)).choose_direction(state)
-
-        self.assertIn(direction, list(Direction))
-
-    def test_no_own_snake_on_board_falls_back_without_raising(self):
-        board = Board.parse(_row(""))
-        state = TurnState(
-            game_id="g_1", turn_token="t_1", board=board, side="A", score_1=0, score_2=0
-        )
-
-        direction = MonteCarloStrategy(simulations_per_move=5).choose_direction(state)
-
-        self.assertIn(direction, list(Direction))
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class RoomiestTest(unittest.TestCase):

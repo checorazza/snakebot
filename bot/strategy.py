@@ -10,7 +10,6 @@ from abc import ABC, abstractmethod
 
 from game.board import Board
 from game.direction import Direction, step
-from game.montecarlo import Outcome, approximate_body_order, simulate_rollout
 from game.safety import SafetyContext
 from game.simulate import deepest_survivable
 from game.state import TurnState
@@ -19,11 +18,6 @@ from game.trap import is_trap
 MIN_LOOKAHEAD_DEPTH = 3
 MAX_LOOKAHEAD_DEPTH = 8
 DEFAULT_LOOKAHEAD_DEPTH = 5
-
-DEFAULT_MONTE_CARLO_MAX_DEPTH = 20
-DEFAULT_MONTE_CARLO_SIMULATIONS_PER_MOVE = 100
-
-_OUTCOME_SCORE = {Outcome.WIN: 1.0, Outcome.SURVIVED: 0.5, Outcome.DRAW: 0.25, Outcome.LOSS: 0.0}
 
 # How much a food-seeking move is allowed to detour for territory it would
 # own outright (reach before the opponent does). Tuned in offline matches:
@@ -39,18 +33,6 @@ class Strategy(ABC):
     @abstractmethod
     def choose_direction(self, state: TurnState) -> Direction:
         """Return the direction to move for the given turn state."""
-
-
-class RandomStrategy(Strategy):
-    """Naive baseline: picks a uniformly random direction, dead legal or not.
-
-    Logged matches showed this loses almost every game by reversing
-    straight into its own body. Kept around as a baseline for comparison,
-    not used by default -- see `GreedyStrategy`.
-    """
-
-    def choose_direction(self, state: TurnState) -> Direction:
-        return random.choice(list(Direction))
 
 
 class GreedyStrategy(Strategy):
@@ -175,71 +157,6 @@ class LookaheadStrategy(Strategy):
             return candidates[0]
 
         return _food_seeking_move(context, candidates)
-
-
-class MonteCarloStrategy(Strategy):
-    """Evaluates each candidate first move by simulating many random full
-    games forward and seeing how they tend to turn out (see `game.montecarlo`).
-
-    Every other strategy here judges a move analytically -- reachable
-    area, enclosure, guaranteed survival -- against a single board
-    snapshot. This one instead plays the game out: for each immediately
-    safe direction, it runs `simulations_per_move` (default 100) random
-    rollouts up to `max_depth` turns (default 20), stopping each one the
-    moment it's decided (we win, we die, or both die at once), and scores
-    the direction by how those rollouts went (win=1, survived the whole
-    horizon=0.5, mutual death=0.25, loss=0). It then plays whichever
-    direction scored best. Both snakes move randomly-but-safely after the
-    first turn, and the opponent's moves are random throughout -- we have
-    no way to know their real strategy, so this samples plausible outcomes
-    rather than predicting an exact one.
-    """
-
-    def __init__(
-        self,
-        max_depth: int = DEFAULT_MONTE_CARLO_MAX_DEPTH,
-        simulations_per_move: int = DEFAULT_MONTE_CARLO_SIMULATIONS_PER_MOVE,
-        rng: random.Random | None = None,
-    ):
-        if max_depth < 1:
-            raise ValueError(f"max_depth must be at least 1, got {max_depth}")
-        if simulations_per_move < 1:
-            raise ValueError(f"simulations_per_move must be at least 1, got {simulations_per_move}")
-        self._max_depth = max_depth
-        self._simulations_per_move = simulations_per_move
-        self._rng = rng or random.Random()
-
-    def choose_direction(self, state: TurnState) -> Direction:
-        context = SafetyContext.for_turn(state)
-        if context is None:
-            return random.choice(list(Direction))
-
-        board, me, opponent = context.board, context.me, context.opponent
-
-        safe = context.safe_moves
-        if not safe:
-            return random.choice(list(Direction))  # nothing survives this turn either way
-
-        my_body = approximate_body_order(me.head, me.occupied)
-        opp_body = approximate_body_order(opponent.head, opponent.occupied) if opponent else None
-        food = frozenset(board.food_positions())
-
-        def score(direction: Direction) -> float:
-            outcomes = (
-                simulate_rollout(
-                    board,
-                    list(my_body),
-                    list(opp_body) if opp_body is not None else None,
-                    food,
-                    direction,
-                    self._max_depth,
-                    self._rng,
-                )
-                for _ in range(self._simulations_per_move)
-            )
-            return sum(_OUTCOME_SCORE[outcome] for outcome in outcomes) / self._simulations_per_move
-
-        return max(safe, key=score)
 
 
 def _roomy_moves(context: SafetyContext, min_area: int) -> list[Direction]:
