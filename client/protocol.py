@@ -18,8 +18,3 @@ class Action:
     ACCEPT_CHALLENGE = "accept_challenge"
     MOVE = "move"
     CHALLENGE = "challenge"
-    LIST_USERS = "list_users"
-    ABORT_GAME = "abort_game"
-
-
-SNAKE_GAME = "snake"
