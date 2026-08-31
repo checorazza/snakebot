@@ -1,0 +1,47 @@
+# Documentación
+
+Bot de Snake para el Code Challenge. Esta carpeta explica cómo funciona por
+dentro: qué reglas tiene el juego, cómo está organizado el código, cómo decide
+cada movimiento y cómo se mide si un cambio es una mejora.
+
+## Índice
+
+| Documento | De qué trata |
+| --- | --- |
+| [reglas-del-juego.md](reglas-del-juego.md) | Las reglas del Snake del challenge y el protocolo websocket |
+| [arquitectura.md](arquitectura.md) | Las capas del proyecto y el recorrido completo de un turno |
+| [algoritmo.md](algoritmo.md) | Cómo se elige el movimiento: análisis, tácticas y búsqueda a dos plies |
+| [entrenamiento.md](entrenamiento.md) | La arena offline y cómo medir un cambio sin engañarse |
+| [desarrollo.md](desarrollo.md) | Puesta en marcha, tests, lint y lo que exige CI |
+
+## En una página
+
+El bot se conecta por websocket al servidor del challenge. En cada turno
+recibe un tablero de 15x15 en texto y responde con una dirección. Gana el que
+tenga más puntos cuando se agotan los 300 movimientos, y morir cuesta tanto
+(1500 puntos de diferencia) que casi toda la lógica está construida alrededor
+de no hacerlo.
+
+La decisión de cada turno pasa por tres etapas:
+
+1. **`game.analysis`** lee el tablero y responde qué *tipo* de situación es
+   (peligro, oportunidad de ataque, carrera por comida, tablero cerrado).
+   No elige movimientos.
+2. **`bot.tactics`** elige qué táctica manda este turno según ese análisis,
+   siguiendo una jerarquía fija: escapar > atacar > comer > sobrevivir >
+   territorio.
+3. La táctica elegida decide el movimiento concreto. La que corre casi
+   siempre es la de comida, que delega en **`game.search`**: juega cada
+   movimiento posible, deja que el rival responda y puntúa el tablero
+   resultante.
+
+Todo lo que se afirma acá sobre las reglas salió de leer los logs de partidas
+reales, no de la documentación del challenge, que no detalla la variante de
+Snake que se juega.
+
+## Convenciones de estos documentos
+
+- Los números medidos vienen siempre con el tamaño de muestra. Una diferencia
+  sin muestra al lado es una hipótesis, no un resultado.
+- Cuando un documento describe algo que se probó y **no** funcionó, lo dice.
+  Ese registro evita volver a intentarlo.
