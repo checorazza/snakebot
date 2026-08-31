@@ -1,0 +1,136 @@
+# Entrenamiento y medición
+
+Este proyecto no entrena una red: ajusta heurísticas. La diferencia práctica
+es que cada cambio hay que **medirlo**, porque la intuición sobre Snake falla
+seguido y las diferencias reales son chicas.
+
+## Los logs
+
+Cada partida se guarda entera en `logs/`, con el mismo formato que el cliente
+de referencia: una línea por mensaje, `<` para lo que llega del servidor y `>`
+para lo que manda el bot.
+
+```
+< {"event": "your_turn", "data": {...}}
+> {"action": "move", "data": {...}}
+```
+
+El nombre del archivo es
+`game_<jugador1>_vs_<jugador2>_winner-<ganador>_<id>.log`.
+
+[`history/game_history.py`](../history/game_history.py) separa las partidas
+según el resultado:
+
+- `logs/` — las que ganamos.
+- `logs/training data/` — las demás (derrotas, empates, partidas cortadas).
+
+Quién es "nosotros" sale de `OUR_USERNAMES` en el `.env`, porque el bot puede
+correr bajo distintas cuentas.
+
+Un log alcanza para reconstruir todo: el tablero de cada turno, la jugada
+propia, y por diferencia también la del rival.
+
+## La arena
+
+[`training/arena.py`](../training/arena.py) es una copia offline del servidor
+con las reglas de [reglas-del-juego.md](reglas-del-juego.md). Sirve para
+correr cientos de partidas entre dos estrategias en segundos, en vez de
+discutir si un cambio es mejor.
+
+```bash
+python -m training.arena tactical greedy --games 200
+```
+
+Estrategias disponibles: `tactical` (la que juega en vivo), `greedy`, `trap`,
+`lookahead`. Los lados se alternan partida por medio para que ninguna se
+quede con la ventaja de mover primero.
+
+Salida:
+
+```
+tactical vs greedy:  57.4%  213W-154L-33T  margin    +76  food 19.0 vs 18.5  deaths 48/61
+```
+
+- **margin** es la diferencia de puntos promedio por partida. Es mucho menos
+  ruidosa que el porcentaje de victorias: conviene mirarla cuando dos
+  configuraciones están cerca.
+- **deaths** son nuestras muertes contra las del rival. Cada una mueve 1500
+  puntos, así que este número suele explicar los resultados raros.
+
+## Cómo medir sin engañarse
+
+Tres reglas que salieron de equivocarse.
+
+### 1. El piso de ruido es alto
+
+Se verificó enfrentando la estrategia en vivo **contra una copia exacta de sí
+misma**: el resultado esperado es 50%, y midió 46,8% en 400 partidas.
+
+Es decir: **±2,5% en 400 partidas es ruido**. Cualquier diferencia por debajo
+de ~55% en esa cantidad de partidas no está demostrada. Varias "mejoras" que
+parecían reales en 300 partidas se evaporaron al repetirlas con otras semillas.
+
+Para decidir entre dos configuraciones parecidas hacen falta 600 partidas o
+más, y conviene mirar el margen antes que el porcentaje.
+
+### 2. El rival de control tiene que estar aislado
+
+Un error que costó una conclusión entera: las variantes experimentales se
+armaban parcheando funciones del módulo compartido, y como ambos jugadores
+corren en el mismo proceso, **el parche también le llegaba al rival de
+control**. Los dos lados jugaban igual y el resultado daba 50% con ruido, lo
+que se leyó como "esta capa no aporta nada".
+
+La forma correcta: copiar el código base a un paquete con otro nombre
+(`curbot`/`curgame`) para que sea inmune a los parches, y comparar contra eso.
+
+### 3. La arena no es el campeonato
+
+Los rivales de la arena son las otras estrategias de este repositorio. Sirven
+como control, pero no son los bots contra los que se juega de verdad.
+
+Vale la pena saber cuánto se parecen. Reconstruyendo, a partir de los logs, el
+tablero que cada rival realmente vio y la jugada que hizo, se puede medir qué
+política explica mejor su comportamiento:
+
+| Política candidata | Coincidencia con `Cobra` | Con `rivaltres` |
+| --- | --- | --- |
+| Al azar entre jugadas seguras | 39,6% | 39,1% |
+| Comida más cercana por camino real | 67,2% | 67,8% |
+| `GreedyStrategy` | 73,1% | 72,0% |
+| `TacticalStrategy` (la nuestra) | **74,7%** | **73,5%** |
+| Maximizar espacio | 43,5% | 45,1% |
+
+O sea: los rivales fuertes son bots que corren por comida, parecidos al
+nuestro. Eso valida usar la arena como control — pero un 74% de coincidencia
+no es una réplica, y una mejora medida en la arena puede no transferirse.
+
+## Analizar los logs
+
+No hay herramienta enlatada para esto: los análisis se hacen con scripts
+puntuales que leen `logs/`. Las preguntas que más rindieron:
+
+- **¿Perdemos por puntos o por muerte?** Se distingue mirando
+  `remaining_moves` en el último turno: si es mayor a 3, la partida se cortó
+  porque alguien murió.
+- **¿Cuánta comida comió cada uno?** Los saltos de +100 en el marcador.
+- **¿Contra quién perdemos?** Agrupar por rival antes de sacar conclusiones
+  generales. En un campeonato de 142 partidas, dos rivales concentraban 59 de
+  las 63 derrotas; contra el resto el récord era 33-4-2. Promediar todo junto
+  escondía eso por completo.
+- **¿Por qué perdemos la carrera por comida?** Comparar, turno a turno, la
+  distancia propia a la comida más cercana contra la del rival. En las
+  partidas perdidas terminamos sistemáticamente más lejos (6,0 pasos contra
+  5,4) aun teniendo una porción de territorio parecida.
+- **¿Se podía evitar esa muerte?** Rebobinar hasta el último turno con más de
+  una jugada legal y comparar las opciones. Ahí se ve si fue un error o si ya
+  estaba perdida varios turnos antes.
+
+## Reproducir una partida
+
+```bash
+source replay.sh
+```
+
+Abre un selector de logs y reproduce la partida en una ventana. Sirve para
+mirar una muerte concreta en vez de leer coordenadas.
