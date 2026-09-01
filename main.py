@@ -69,17 +69,12 @@ def _try_open_home_window(config: BotConfig | None):
 
 
 def _connect(config: BotConfig, window) -> None:
-    on_update = None
-    if window is not None:
-        from gui.live_window import BoardUpdate
-
-        def push_update(event, data):
-            window.push(BoardUpdate(event=event, data=data))
-
-        on_update = push_update
-
     history = GameHistory(our_usernames=config.our_usernames)
-    bot = SnakeBot(strategy=TacticalStrategy(), history=history, on_update=on_update)
+    bot = SnakeBot(
+        strategy=TacticalStrategy(),
+        history=history,
+        on_update=_status_reporter(window),
+    )
     client = WebSocketClient(config.websocket_url, on_event=bot.handle_event)
     bot.bind(client)
 
@@ -92,6 +87,31 @@ def _connect(config: BotConfig, window) -> None:
     # thread, which is the only one it's safe to run on.
     threading.Thread(target=lambda: asyncio.run(client.run_forever()), daemon=True).start()
     window.run()
+
+
+def _status_reporter(window):
+    """What the terminal shows while a game runs: one line per turn with
+    both scores and the moves left, and the winner when it ends.
+
+    `SnakeBot` fires this for `your_turn`/`game_over` without knowing how
+    anything is displayed, so the same hook feeds the live window when one
+    is open. The raw protocol messages that used to fill the terminal are
+    at DEBUG now -- see `client.websocket_client`.
+    """
+    from gui.status import format_status
+
+    def report(event: str, data: dict) -> None:
+        logger.info("%s", format_status(event, data))
+        if window is not None:
+            window.push(_board_update(event, data))
+
+    return report
+
+
+def _board_update(event: str, data: dict):
+    from gui.live_window import BoardUpdate
+
+    return BoardUpdate(event=event, data=data)
 
 
 def _try_open_live_window():
