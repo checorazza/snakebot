@@ -2,6 +2,13 @@
 
 Handles connecting, automatic reconnection and JSON (de)serialization.
 Game-specific behaviour lives in the bot layer, not here.
+
+Every message in and out is logged at DEBUG, not INFO: a `your_turn`
+payload carries the whole board, so at INFO the terminal was one screenful
+of JSON per turn and nothing readable. What the terminal shows instead is
+`main._status_reporter`'s one-line summary. Nothing is lost -- the raw
+messages are still written verbatim to `logs/` by `history.GameHistory`,
+and `--log-level DEBUG` style configuration brings them back.
 """
 from __future__ import annotations
 
@@ -29,7 +36,7 @@ class WebSocketClient:
         if self._connection is None:
             raise RuntimeError("cannot send before the connection is established")
         message = json.dumps({"action": action, "data": data})
-        logger.info("> %s", message)
+        logger.debug("> %s", message)
         await self._connection.send(message)
 
     async def run_forever(self) -> None:
@@ -58,7 +65,7 @@ class WebSocketClient:
     async def _listen(self) -> None:
         while True:
             raw_message = await self._connection.recv()
-            logger.info("< %s", raw_message)
+            logger.debug("< %s", raw_message)
             message = json.loads(raw_message)
             event = message.get("event")
             data = message.get("data", {})
