@@ -1,5 +1,6 @@
 import unittest
 
+from bot.matchmaking import ChallengePolicy, parse_names
 from bot.snake_bot import SnakeBot
 from bot.strategy import Strategy
 from client.protocol import Action, Event
@@ -38,10 +39,15 @@ class FakeHistory:
         self.written.append((game_id, player_1, player_2, winner))
 
 
-def _make_bot(direction=Direction.UP, on_update=None):
+def _make_bot(direction=Direction.UP, on_update=None, challenges=None):
     client = FakeClient()
     history = FakeHistory()
-    bot = SnakeBot(strategy=FixedStrategy(direction), history=history, on_update=on_update)
+    bot = SnakeBot(
+        strategy=FixedStrategy(direction),
+        history=history,
+        on_update=on_update,
+        challenges=challenges,
+    )
     bot.bind(client)
     return bot, client, history
 
@@ -53,6 +59,36 @@ class SnakeBotTest(unittest.IsolatedAsyncioTestCase):
         await bot.handle_event(Event.CHALLENGE, {"challenge_id": "c_1"})
 
         self.assertEqual(client.sent, [(Action.ACCEPT_CHALLENGE, {"challenge_id": "c_1"})])
+
+    async def test_a_challenge_the_filter_rejects_is_left_unanswered(self):
+        # There is no decline action in the protocol, so filtering one out
+        # means sending nothing at all -- see bot.matchmaking.
+        policy = ChallengePolicy(blocked=parse_names("cobra"))
+        bot, client, _ = _make_bot(challenges=policy)
+
+        await bot.handle_event(
+            Event.CHALLENGE, {"challenge_id": "c_1", "opponent": "Cobra"}
+        )
+
+        self.assertEqual(client.sent, [])
+
+    async def test_a_challenge_the_filter_allows_is_still_accepted(self):
+        policy = ChallengePolicy(allowed=parse_names("ana"))
+        bot, client, _ = _make_bot(challenges=policy)
+
+        await bot.handle_event(
+            Event.CHALLENGE, {"challenge_id": "c_1", "opponent": "ana@x.com"}
+        )
+
+        self.assertEqual(client.sent, [(Action.ACCEPT_CHALLENGE, {"challenge_id": "c_1"})])
+
+    async def test_an_allowlist_ignores_a_challenge_with_no_opponent_named(self):
+        policy = ChallengePolicy(allowed=parse_names("ana"))
+        bot, client, _ = _make_bot(challenges=policy)
+
+        await bot.handle_event(Event.CHALLENGE, {"challenge_id": "c_1"})
+
+        self.assertEqual(client.sent, [])
 
     async def test_your_turn_sends_the_strategys_move_and_logs_it(self):
         bot, client, history = _make_bot(direction=Direction.LEFT)

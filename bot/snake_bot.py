@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 from typing import Awaitable, Callable
 
+from bot.matchmaking import ChallengePolicy
 from bot.strategy import Strategy
 from client.protocol import Action, Event
 from client.websocket_client import WebSocketClient
@@ -26,10 +27,14 @@ class SnakeBot:
         strategy: Strategy,
         history: GameHistory | None = None,
         on_update: UpdateHook | None = None,
+        challenges: ChallengePolicy | None = None,
     ):
         self._strategy = strategy
         self._history = history or GameHistory()
         self._on_update = on_update
+        # Default policy accepts everyone, which is what this did before
+        # the filter existed -- see `bot.matchmaking`.
+        self._challenges = challenges or ChallengePolicy()
         self._client: WebSocketClient | None = None
         # list_users has no handler here -- it's informational only,
         # nothing to react to yet -- so it's simply absent from the table.
@@ -55,6 +60,20 @@ class SnakeBot:
         logger.warning("server error: %s", data)
 
     async def _on_challenge(self, data: dict) -> None:
+        """Accept, unless the challenge filter says otherwise.
+
+        Turning one down means not answering: the protocol has no decline
+        action. Either way the opponent's name is logged exactly as the
+        server spelled it, which is the string a filter rule has to match.
+        """
+        opponent = data.get("opponent", "?")
+        if not self._challenges.accepts(opponent):
+            logger.info(
+                "ignoring challenge from %s (%s)", opponent, self._challenges.describe(opponent)
+            )
+            return
+
+        logger.info("accepting challenge from %s", opponent)
         await self._client.send(
             Action.ACCEPT_CHALLENGE, {"challenge_id": data["challenge_id"]}
         )
