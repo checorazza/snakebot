@@ -11,6 +11,7 @@ import logging
 import sys
 import threading
 
+from bot.matchmaking import ChallengePolicy
 from bot.snake_bot import SnakeBot
 from bot.tactics import TacticalStrategy
 from client.websocket_client import WebSocketClient
@@ -70,10 +71,13 @@ def _try_open_home_window(config: BotConfig | None):
 
 def _connect(config: BotConfig, window) -> None:
     history = GameHistory(our_usernames=config.our_usernames)
+    challenges = ChallengePolicy.from_env()
+    _announce(challenges)
     bot = SnakeBot(
         strategy=TacticalStrategy(),
         history=history,
         on_update=_status_reporter(window),
+        challenges=challenges,
     )
     client = WebSocketClient(config.websocket_url, on_event=bot.handle_event)
     bot.bind(client)
@@ -87,6 +91,22 @@ def _connect(config: BotConfig, window) -> None:
     # thread, which is the only one it's safe to run on.
     threading.Thread(target=lambda: asyncio.run(client.run_forever()), daemon=True).start()
     window.run()
+
+
+def _announce(challenges: ChallengePolicy) -> None:
+    """Say up front whether a challenge filter is active.
+
+    A filter that silently drops every challenge looks exactly like a
+    server that has stopped sending them, so it should never be a
+    surprise -- see `bot.matchmaking`.
+    """
+    if not challenges.filters_anything:
+        return
+    logger.info(
+        "challenge filter active - allowed: %s | blocked: %s",
+        ", ".join(sorted(challenges.allowed)) or "(anyone)",
+        ", ".join(sorted(challenges.blocked)) or "(nobody)",
+    )
 
 
 def _status_reporter(window):
