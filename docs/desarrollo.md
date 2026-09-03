@@ -25,8 +25,11 @@ source start.sh <BOT_TOKEN>
 | `SESSION_ID` | Cookie de sesión, sólo para `lanzar_desafios.py` |
 | `MY_BOT_NAME` | Bot propio que lanza los desafíos, sólo para `lanzar_desafios.py` |
 | `TARGET_BOT_NAME` | Bot rival a desafiar, sólo para `lanzar_desafios.py` |
+| `CHALLENGE_ALLOWLIST` | Si tiene algo, el bot **sólo** acepta desafíos de esos rivales |
+| `CHALLENGE_BLOCKLIST` | Rivales cuyos desafíos nunca se aceptan |
 
-Ver [`config.py`](../config.py).
+Las tres primeras las lee [`config.py`](../config.py); las dos del filtro de
+desafíos, [`bot/matchmaking.py`](../bot/matchmaking.py).
 
 ### Al arrancar
 
@@ -144,6 +147,7 @@ ya costó una partida.
 
 ```
 bot/          decisión: enrutado de eventos, tácticas, estrategias
+              matchmaking.py filtra de quién se aceptan desafíos
 client/       websocket y constantes del protocolo
 game/         el juego como matemática pura
 gui/          ventanas Tkinter, opcionales

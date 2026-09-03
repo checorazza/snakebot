@@ -123,7 +123,7 @@ reconexión en [`client/websocket_client.py`](../client/websocket_client.py).
 
 | Evento | Qué hace el bot |
 | --- | --- |
-| `challenge` | Responde `accept_challenge` con el `challenge_id` |
+| `challenge` | Responde `accept_challenge` con el `challenge_id`, si el rival pasa el filtro |
 | `your_turn` | Elige dirección y responde `move` |
 | `game_over` | Cierra el log de la partida y lo escribe a disco |
 | `error` | Lo registra como warning |
@@ -138,6 +138,10 @@ reconexión en [`client/websocket_client.py`](../client/websocket_client.py).
 | `challenge` | `opponent`, `game` |
 
 `direction` es una de `up`, `down`, `left`, `right`.
+
+**No existe una acción para rechazar un desafío.** Lo único que se puede
+hacer es no responder: el rival ve que expira. Por eso el filtro de
+[`bot/matchmaking.py`](../bot/matchmaking.py) “rechaza” quedándose callado.
 
 El `turn_token` de cada `your_turn` hay que devolverlo tal cual en el `move`
 de ese turno.

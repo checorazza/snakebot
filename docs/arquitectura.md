@@ -12,6 +12,7 @@ main.py                        elige entre conectarse o reproducir un log
   │
   ├── bot/                     qué hacer con cada evento
   │     snake_bot.py           enruta eventos, responde, registra la partida
+  │     matchmaking.py         de quién se aceptan desafíos
   │     tactics.py             elige QUÉ táctica manda este turno
   │     strategy.py            estrategias de un paso y utilidades compartidas
   │
