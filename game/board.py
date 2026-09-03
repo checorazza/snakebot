@@ -5,6 +5,18 @@ characters and is `cols` characters wide inside them; there are `rows`
 rows. Cells are `' '` (empty), `'*'` (food), or a snake marker -- 'A'/'B'
 for a head, 'a'/'b' for body -- whichever letter belongs to a given side
 is resolved in `game.snake`, not here.
+
+The size is **not** fixed: every match is dealt a board with each side
+drawn between 12 and 20, and it needn't be square. Nothing here assumes
+otherwise -- `height` and `width` are read off the string, and every
+caller works in those terms rather than in constants.
+
+The server also states the size outright, as `board_size: "15x18"` (rows
+by columns). Passing it to `parse` is worth the trouble: an empty cell is
+a space, so a row whose trailing empties get trimmed anywhere along the
+way would silently make the board narrower than it is, and every
+coordinate past the trim point would be wrong or raise. Given the
+declared size, rows are padded back out to it.
 """
 from __future__ import annotations
 
@@ -17,10 +29,12 @@ FOOD_MARKER = "*"
 @dataclass
 class Board:
     raw: str
+    size: tuple[int, int] | None = None  # (rows, cols) as the server declared them
     rows: list[str] = field(init=False)
 
     def __post_init__(self) -> None:
-        self.rows = [self._strip_border(row) for row in self.raw.splitlines() if row]
+        stripped = [self._strip_border(row) for row in self.raw.splitlines() if row]
+        self.rows = _sized(stripped, self.size)
 
     @staticmethod
     def _strip_border(row: str) -> str:
@@ -113,5 +127,36 @@ class Board:
         return cell in distances or cell in blocked or not self.in_bounds(*cell)
 
     @classmethod
-    def parse(cls, raw: str) -> "Board":
-        return cls(raw=raw)
+    def parse(cls, raw: str, size: tuple[int, int] | None = None) -> "Board":
+        return cls(raw=raw, size=size)
+
+
+def parse_size(text: str | None) -> tuple[int, int] | None:
+    """The server's `board_size` field: "15x18" is 15 rows by 18 columns.
+
+    `None` when it's absent or unreadable, which just means the board
+    string is left to speak for its own dimensions.
+    """
+    parts = (text or "").lower().split("x")
+    if len(parts) != 2:
+        return None
+    return _positive_dimensions(*parts)
+
+
+def _positive_dimensions(rows: str, cols: str) -> tuple[int, int] | None:
+    try:
+        size = int(rows.strip()), int(cols.strip())
+    except ValueError:
+        return None
+    return size if min(size) > 0 else None
+
+
+def _sized(rows: list[str], size: tuple[int, int] | None) -> list[str]:
+    """`rows` forced to exactly the declared shape, padding with the empty
+    cell. Without a declared size the string is taken as it stands."""
+    if size is None:
+        return rows
+    row_count, col_count = size
+    shaped = [row.ljust(col_count)[:col_count] for row in rows[:row_count]]
+    shaped.extend(" " * col_count for _ in range(row_count - len(shaped)))
+    return shaped

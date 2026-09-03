@@ -1,6 +1,6 @@
 import unittest
 
-from game.board import Board
+from game.board import Board, parse_size
 
 
 class BoardTest(unittest.TestCase):
@@ -83,6 +83,50 @@ class BoardTest(unittest.TestCase):
     def test_distances_from_out_of_bounds_start_is_empty(self):
         board = Board.parse("|...|")
         self.assertEqual(board.distances_from((5, 5), blocked=frozenset()), {})
+
+
+class ParseSizeTest(unittest.TestCase):
+    def test_reads_the_servers_rows_by_columns(self):
+        self.assertEqual(parse_size("15x18"), (15, 18))
+
+    def test_tolerates_spacing_and_capitals(self):
+        self.assertEqual(parse_size(" 12 X 20 "), (12, 20))
+
+    def test_missing_or_unreadable_sizes_are_simply_absent(self):
+        for text in (None, "", "square", "15", "15x18x3", "axb", "0x5", "5x0", "-3x4"):
+            self.assertIsNone(parse_size(text), text)
+
+
+class DeclaredSizeTest(unittest.TestCase):
+    """The board need not be square, and a row whose trailing empty cells
+    were trimmed would otherwise shrink the board -- see game/board.py."""
+
+    def test_a_non_square_board_keeps_its_own_shape(self):
+        board = Board.parse("|aaA  |\n|  *  |\n|Bbb  |")
+
+        self.assertEqual((board.height, board.width), (3, 5))
+
+    def test_trimmed_rows_are_padded_back_to_the_declared_width(self):
+        board = Board.parse("|aaA|\n|  *|\n|Bbb|", size=(3, 6))
+
+        self.assertEqual((board.height, board.width), (3, 6))
+        self.assertEqual(board.rows, ["aaA   ", "  *   ", "Bbb   "])
+        self.assertEqual(board.at(0, 5), " ")
+
+    def test_missing_rows_are_filled_in_as_empty(self):
+        board = Board.parse("|aaA|", size=(3, 3))
+
+        self.assertEqual(board.rows, ["aaA", "   ", "   "])
+
+    def test_extra_rows_and_columns_are_trimmed_to_the_declared_shape(self):
+        board = Board.parse("|aaAxx|\n|.....|\n|#####|", size=(2, 3))
+
+        self.assertEqual(board.rows, ["aaA", "..."])
+
+    def test_without_a_declared_size_the_string_speaks_for_itself(self):
+        board = Board.parse("|aaA|\n|  *|", size=None)
+
+        self.assertEqual((board.height, board.width), (2, 3))
 
 
 if __name__ == "__main__":
