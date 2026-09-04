@@ -11,7 +11,7 @@ import queue
 import tkinter as tk
 from dataclasses import dataclass
 
-from game.board import Board
+from game.state import board_from_event_data
 from gui.board_canvas import BoardCanvas
 from gui.status import format_status
 
@@ -45,7 +45,7 @@ class LiveGameWindow:
         try:
             while True:
                 update = self._queue.get_nowait()
-                board = Board.parse(update.data.get("board", ""))
+                board = board_from_event_data(update.data)
                 self._canvas.draw(board, update.data.get("side", ""))
                 self._status_var.set(format_status(update.event, update.data))
         except queue.Empty:
