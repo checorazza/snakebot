@@ -4,7 +4,7 @@ from __future__ import annotations
 import tkinter as tk
 from pathlib import Path
 
-from game.board import Board
+from game.state import board_from_event_data
 from gui.board_canvas import BoardCanvas
 from gui.replay_data import load_turns
 from gui.status import format_status
@@ -47,7 +47,7 @@ class ReplayWindow:
 
     def _render(self) -> None:
         event, data = self._turns[self._index]
-        board = Board.parse(data.get("board", ""))
+        board = board_from_event_data(data)
         self._canvas.draw(board, data.get("side", ""))
         self._status_var.set(format_status(event, data))
         self._position_var.set(f"turn {self._index + 1}/{len(self._turns)}")
