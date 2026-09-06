@@ -28,7 +28,9 @@ Llega como texto en el campo `board` de cada evento `your_turn`:
 |               |
 ```
 
-- 15 filas por 15 columnas, cada fila envuelta en `|`.
+- Cada fila envuelta en `|`. **El tamaño se sortea por partida**: cada lado
+  entre 12 y 20, y no necesariamente cuadrado (`15x18` es tan válido como
+  `15x15`). Nada en el código asume una medida fija.
 - `' '` celda vacía, `'*'` comida.
 - `'A'`/`'B'` son las cabezas, `'a'`/`'b'` los cuerpos. El campo `side` del
   evento dice cuál de las dos letras es la nuestra.
@@ -36,15 +38,32 @@ Llega como texto en el campo `board` de cada evento `your_turn`:
   reaparece en el mismo turno en una celda libre al azar, así que el total
   nunca cambia.
 
-El parseo vive en [`game/board.py`](../game/board.py) y la ubicación de cada
-serpiente en [`game/snake.py`](../game/snake.py).
+El servidor además declara la medida en el campo `board_size` de cada
+`your_turn`, como `"15x18"` (filas por columnas). Conviene usarla y no sólo
+medir el string: una celda vacía es un espacio, así que una fila a la que le
+recorten los espacios finales achicaría el tablero en silencio y toda
+coordenada pasada el recorte quedaría mal. Con la medida declarada, las filas
+se rellenan de vuelta.
+
+Los payloads más viejos —todos los de `logs/`— traían lo mismo como dos
+enteros `rows`/`cols`. Se leen los dos formatos, así que las partidas
+guardadas se siguen reproduciendo.
+
+El parseo vive en [`game/board.py`](../game/board.py), la lectura del payload
+en [`game/state.py`](../game/state.py) y la ubicación de cada serpiente en
+[`game/snake.py`](../game/snake.py).
 
 ## Posiciones iniciales
 
 Ambas serpientes empiezan con 3 celdas, simétricas respecto del centro:
 
 - **A** en la fila 1, cabeza en la columna 2, mirando a la derecha.
-- **B** en la fila 13, cabeza en la columna 12, mirando a la izquierda.
+- **B** en la anteúltima fila, cabeza tres columnas antes del borde derecho,
+  mirando a la izquierda.
+
+En 15x15 eso da exactamente el (1,2) y (13,12) que se ven en los logs. Para
+otras medidas es la misma disposición rotada 180 grados, pero **es una
+suposición**: todavía no hay ninguna partida no cuadrada registrada.
 
 ## Los turnos son alternados, no simultáneos
 
@@ -149,13 +168,13 @@ de ese turno.
 ### Ejemplo de un turno
 
 ```json
-< {"event": "your_turn", "data": {"board": "...", "remaining_moves": 299,
-   "rows": 15, "cols": 15, "side": "B", "player_1": "rival", "score_1": 1,
-   "player_2": "mibot", "score_2": 0,
-   "turn_token": "e63bf5fe-...", "game_id": "0b01ef4e-..."}}
+< {"event": "your_turn", "data": {"board": "...", "remaining_moves": 300,
+   "board_size": "15x18", "side": "A", "player_1": "beto@x.com", "score_1": 0,
+   "player_2": "ana@x.com", "score_2": 0,
+   "turn_token": "t_01", "game_id": "g_9f"}}
 
-> {"action": "move", "data": {"game_id": "0b01ef4e-...",
-   "turn_token": "e63bf5fe-...", "direction": "left"}}
+> {"action": "move", "data": {"game_id": "g_9f",
+   "turn_token": "t_01", "direction": "right"}}
 ```
 
 `game.state.TurnState` es la vista tipada de ese `data`.

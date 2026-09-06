@@ -134,8 +134,22 @@ Si **todas** las respuestas del rival lo matan, la posición vale
 
 ### Costo
 
-Unos 4 ms por turno de promedio, 9 ms en el peor caso medido sobre 17.766
-tableros reales de los logs. El servidor da tiempo de sobra.
+Unos 4 ms por turno de promedio y 11 ms en el peor caso sobre los tableros
+reales de los logs (todos 15x15). El costo sigue al área: en un 12x12 baja a
+2 ms de promedio y en un 20x20 sube a 8 ms, con picos de 10 ms. El servidor
+da tiempo de sobra en cualquiera de las medidas.
+
+### Sobre el tamaño variable del tablero
+
+Los pesos de territorio y espacio están normalizados por el área, así que no
+dependen de la medida. `STEP_COST` no: es un costo absoluto por paso, y en un
+tablero grande las distancias son mayores, con lo cual la comida pesa más
+frente al territorio que en uno chico.
+
+Se probó escalarlo por el semiperímetro para que un paso cueste siempre la
+misma fracción del tablero. En 400 partidas midió 49,4% contra la versión sin
+escalar: dentro del piso de ruido. No se aplicó — el ajuste hecho en 15x15
+transfiere a todo el rango sin retocarlo.
 
 ## El orden del cuerpo: un error que costó partidas
 

@@ -37,6 +37,13 @@ con las reglas de [reglas-del-juego.md](reglas-del-juego.md). Sirve para
 correr cientos de partidas entre dos estrategias en segundos, en vez de
 discutir si un cambio es mejor.
 
+Reparte el tablero como el servidor: cada lado entre 12 y 20, sorteado por
+partida. Sobre 200 semillas salen 76 formas distintas y el 89% no son
+cuadradas, así que una medición cubre tableros altos, anchos y cuadrados en
+las proporciones reales. La semilla determina también la medida, con lo cual
+las mediciones anteriores al cambio de reglas —hechas todas en 15x15— no son
+comparables con las nuevas.
+
 ```bash
 python -m training.arena tactical greedy --games 200
 ```
