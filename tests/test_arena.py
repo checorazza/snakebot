@@ -8,6 +8,8 @@ from training.arena import (
     DEATH_PENALTY,
     FOOD_ON_BOARD,
     FOOD_POINTS,
+    MAX_SIDE,
+    MIN_SIDE,
     SURVIVOR_BONUS,
     TOTAL_MOVES,
     GameResult,
@@ -19,8 +21,11 @@ from training.arena import (
 )
 
 
-def _game(seed: int = 0) -> SnakeGame:
-    return SnakeGame(rng=random.Random(seed))
+def _game(seed: int = 0, rows: int = 15, cols: int = 15) -> SnakeGame:
+    """A fixed 15x15 by default -- the shape every logged match used, so
+    the expectations below stay readable. Size dealing is covered by
+    `BoardSizeTest`."""
+    return SnakeGame(rng=random.Random(seed), rows=rows, cols=cols)
 
 
 class _Fixed:
@@ -60,6 +65,12 @@ class SnakeGameSetupTest(unittest.TestCase):
         self.assertIn("aaA", rows[1])
         self.assertIn("Bbb", rows[13])
 
+    def test_a_non_square_board_renders_at_its_own_shape(self):
+        rows = _game(rows=12, cols=20).render().splitlines()
+
+        self.assertEqual(len(rows), 12)
+        self.assertTrue(all(len(row) == 22 for row in rows))
+
     def test_state_for_reports_the_side_and_both_scores(self):
         game = _game()
         game.scores["A"] = 7
@@ -69,6 +80,44 @@ class SnakeGameSetupTest(unittest.TestCase):
         self.assertEqual(state.side, "B")
         self.assertEqual(state.score_1, 7)
         self.assertEqual(state.remaining_moves, TOTAL_MOVES)
+
+
+class BoardSizeTest(unittest.TestCase):
+    """Each dimension is dealt per match, independently, and need not be
+    square -- see the module docstring in training/arena.py."""
+
+    def test_an_undealt_game_draws_both_dimensions_in_range(self):
+        for seed in range(50):
+            game = SnakeGame(rng=random.Random(seed))
+
+            self.assertGreaterEqual(min(game.rows, game.cols), MIN_SIDE)
+            self.assertLessEqual(max(game.rows, game.cols), MAX_SIDE)
+
+    def test_the_dealt_boards_are_not_all_square(self):
+        shapes = {(SnakeGame(rng=random.Random(s)).rows,
+                   SnakeGame(rng=random.Random(s)).cols) for s in range(50)}
+
+        self.assertTrue(any(rows != cols for rows, cols in shapes))
+
+    def test_board_size_is_reported_the_way_the_server_states_it(self):
+        self.assertEqual(_game(rows=15, cols=18).board_size, "15x18")
+
+    def test_the_turn_state_carries_the_dealt_shape_through(self):
+        board = _game(rows=12, cols=20).state_for("A").board
+
+        self.assertEqual((board.height, board.width), (12, 20))
+
+    def test_b_starts_facing_a_from_the_opposite_corner(self):
+        game = _game(rows=12, cols=20)
+
+        self.assertEqual(game.bodies["A"], [(1, 2), (1, 1), (1, 0)])
+        self.assertEqual(game.bodies["B"], [(10, 17), (10, 18), (10, 19)])
+
+    def test_food_stays_inside_a_non_square_board(self):
+        game = _game(seed=7, rows=12, cols=20)
+
+        for row, col in game.food:
+            self.assertTrue(0 <= row < 12 and 0 <= col < 20)
 
 
 class SnakeGameMoveTest(unittest.TestCase):
@@ -105,6 +154,17 @@ class SnakeGameMoveTest(unittest.TestCase):
 
         game.apply("A", Direction.UP)  # row 1 -> row 0
         game.apply("A", Direction.UP)  # row 0 -> off the top edge
+
+        self.assertEqual(game.dead, "A")
+
+    def test_the_edge_that_kills_follows_the_dealt_width(self):
+        # A narrow board's right-hand wall arrives sooner than a wide
+        # one's -- nothing here may assume 15 columns.
+        game = _game(rows=12, cols=12)
+        game.food = set()
+
+        for _ in range(12):
+            game.apply("A", Direction.RIGHT)
 
         self.assertEqual(game.dead, "A")
 

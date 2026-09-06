@@ -4,10 +4,17 @@
 Every rule here was read back out of `logs/` rather than from the
 challenge documentation, which doesn't spell the Snake variant out:
 
-* 15x15 board with exactly three food on it at all times -- a piece that
-  gets eaten is replaced the same turn, so the count never moves.
-* Both snakes start three cells long: A on row 1 (head at column 2), B on
-  row 13 (head at column 12).
+* The board is dealt per match, each side drawn between 12 and 20 and not
+  necessarily square, with exactly three food on it at all times -- a
+  piece that gets eaten is replaced the same turn, so the count never
+  moves. (Whether the food count itself scales with the board is unknown;
+  three is what every logged match shows, all of them 15x15.)
+* Both snakes start three cells long and point at each other: A on row 1
+  with its head at column 2, B on the second-to-last row with its head
+  three columns from the right. On 15x15 that is exactly the (1,2) and
+  (13,12) seen in the logs; on other shapes it is the same arrangement
+  rotated 180 degrees, which is an assumption -- no non-square match has
+  been logged yet.
 * 300 moves in total, played **alternately**: A moves at
   `remaining_moves` 300, B at 299, A at 298, and so on -- 150 each. That
   the sides alternate rather than move at once is the whole reason
@@ -36,7 +43,12 @@ from bot.tactics import TacticalStrategy
 from game.direction import Direction, step
 from game.state import TurnState
 
-ROWS = COLS = 15
+# Each dimension is drawn independently per match, so games are played on
+# tall boards, wide boards and square ones in the proportions the real
+# server deals them.
+MIN_SIDE = 12
+MAX_SIDE = 20
+
 FOOD_ON_BOARD = 3
 TOTAL_MOVES = 300
 
@@ -62,6 +74,8 @@ class SnakeGame:
     scores, and how many moves are left across both players."""
 
     rng: random.Random
+    rows: int = 0  # 0 means "deal one", see __post_init__
+    cols: int = 0
     bodies: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
     scores: dict[str, int] = field(default_factory=lambda: {"A": 0, "B": 0})
     food: set[tuple[int, int]] = field(default_factory=set)
@@ -69,11 +83,15 @@ class SnakeGame:
     dead: str | None = None
 
     def __post_init__(self) -> None:
-        self.bodies = {
-            "A": [(1, 2), (1, 1), (1, 0)],
-            "B": [(13, 12), (13, 13), (13, 14)],
-        }
+        self.rows = self.rows or self.rng.randint(MIN_SIDE, MAX_SIDE)
+        self.cols = self.cols or self.rng.randint(MIN_SIDE, MAX_SIDE)
+        self.bodies = _starting_bodies(self.rows, self.cols)
         self._replenish_food()
+
+    @property
+    def board_size(self) -> str:
+        """As the server states it in `your_turn`: rows by columns."""
+        return f"{self.rows}x{self.cols}"
 
     @property
     def occupied(self) -> set[tuple[int, int]]:
@@ -84,7 +102,7 @@ class SnakeGame:
 
     def render(self) -> str:
         """The board exactly as `your_turn` sends it, borders included."""
-        grid = [[" "] * COLS for _ in range(ROWS)]
+        grid = [[" "] * self.cols for _ in range(self.rows)]
         for row, col in self.food:
             grid[row][col] = "*"
         for side in SIDES:
@@ -101,6 +119,7 @@ class SnakeGame:
                 "score_1": self.scores["A"],
                 "score_2": self.scores["B"],
                 "remaining_moves": self.remaining,
+                "board_size": self.board_size,
             }
         )
 
@@ -115,7 +134,7 @@ class SnakeGame:
 
     def _is_fatal(self, head: tuple[int, int]) -> bool:
         row, col = head
-        return not (0 <= row < ROWS and 0 <= col < COLS) or head in self.occupied
+        return not (0 <= row < self.rows and 0 <= col < self.cols) or head in self.occupied
 
     def _advance(self, side: str, body: list[tuple[int, int]], head: tuple[int, int]) -> None:
         ate = head in self.food
@@ -140,7 +159,20 @@ class SnakeGame:
 
     def _free_cells(self) -> list[tuple[int, int]]:
         taken = self.occupied | self.food
-        return [(r, c) for r in range(ROWS) for c in range(COLS) if (r, c) not in taken]
+        return [
+            (r, c)
+            for r in range(self.rows)
+            for c in range(self.cols)
+            if (r, c) not in taken
+        ]
+
+
+def _starting_bodies(rows: int, cols: int) -> dict[str, list[tuple[int, int]]]:
+    """Both snakes three cells long, facing each other across the board."""
+    return {
+        "A": [(1, 2), (1, 1), (1, 0)],
+        "B": [(rows - 2, cols - 3), (rows - 2, cols - 2), (rows - 2, cols - 1)],
+    }
 
 
 @dataclass(frozen=True)
