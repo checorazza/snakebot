@@ -32,7 +32,7 @@ from bot.strategy import (
 from game.analysis import GameAnalysis, analyze
 from game.direction import Direction, step
 from game.safety import SafetyContext
-from game.search import TwoPlySearch
+from game.search import ThreePlySearch
 from game.snake import Snake
 from game.state import TurnState
 
@@ -168,9 +168,9 @@ class AggressiveStrategy(Strategy):
 
 
 class FoodStrategy(Strategy):
-    """Races for food, one move deeper than the rest of this file: it
-    plays each safe move, lets the opponent answer, and scores the board
-    that results (see `game.search`). Closing on the best food target is
+    """Races for food, two moves deeper than the rest of this file: it
+    plays each safe move, lets the opponent answer, plays our own best
+    follow-up, and scores the board that results (see `game.search`). Closing on the best food target is
     the largest term in that score, so this is still the food tier -- it
     just stops taking food that hands the opponent the better half of the
     board, or that walks into a corridor which is only fatal after their
@@ -186,8 +186,8 @@ class FoodStrategy(Strategy):
     `GreedyStrategy` into 55%.
     """
 
-    def __init__(self, search: TwoPlySearch | None = None):
-        self._search = search or TwoPlySearch()
+    def __init__(self, search: ThreePlySearch | None = None):
+        self._search = search or ThreePlySearch()
 
     def choose_move(self, state: TurnState, analysis: GameAnalysis) -> Direction:
         context = SafetyContext.for_turn(state)
