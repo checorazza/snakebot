@@ -8,7 +8,7 @@ from game.search import (
     DEATH_SCORE,
     KILL_SCORE,
     Position,
-    TwoPlySearch,
+    ThreePlySearch,
     _doomed,
     _stepped,
 )
@@ -84,7 +84,7 @@ class BestMoveTest(unittest.TestCase):
     def test_heads_for_food_when_nothing_is_at_stake(self):
         context = _context([_row(""), _row(" A  *"), _row("")])
 
-        self.assertEqual(TwoPlySearch().best_move(context), Direction.RIGHT)
+        self.assertEqual(ThreePlySearch().best_move(context), Direction.RIGHT)
 
     def test_refuses_a_pocket_too_small_for_our_body(self):
         # LEFT is a one-cell dead end with the food inside it; a
@@ -92,7 +92,7 @@ class BestMoveTest(unittest.TestCase):
         rows = ["|a    |", "|*A   |", "|a    |", "|aaaaa|"]
         context = _context(rows)
 
-        self.assertNotEqual(TwoPlySearch().best_move(context), Direction.LEFT)
+        self.assertNotEqual(ThreePlySearch().best_move(context), Direction.LEFT)
 
     def test_does_not_walk_into_the_corridor_the_opponent_can_seal(self):
         # The board from the logged loss in game 37aa1108: UP has ~200
@@ -104,7 +104,7 @@ class BestMoveTest(unittest.TestCase):
         ]
         context = _context(rows, side="B")
 
-        self.assertNotEqual(TwoPlySearch().best_move(context), Direction.UP)
+        self.assertNotEqual(ThreePlySearch().best_move(context), Direction.UP)
 
     def test_plays_on_with_no_opponent_left(self):
         context = _context([_row(""), _row(" A  *"), _row("")])
@@ -112,7 +112,7 @@ class BestMoveTest(unittest.TestCase):
             board=context.board, me=context.me, opponent=None, blocked=context.blocked
         )
 
-        self.assertIn(TwoPlySearch().best_move(context), context.safe_moves)
+        self.assertIn(ThreePlySearch().best_move(context), context.safe_moves)
 
 
 class ReplyValueTest(unittest.TestCase):
@@ -121,7 +121,7 @@ class ReplyValueTest(unittest.TestCase):
         # reply available to it is fatal -- worth the survivor's bonus.
         rows = ["| a   |", "|aBa  |", "| aa  |", "| A   |"]
         position = Position.from_context(_context(rows))
-        search = TwoPlySearch()
+        search = ThreePlySearch()
 
         self.assertEqual(search._reply_value(position), KILL_SCORE)
 
@@ -129,8 +129,8 @@ class ReplyValueTest(unittest.TestCase):
         rows = [_row(""), _row(" A   B"), _row(""), _row("   *")]
         position = Position.from_context(_context(rows))
 
-        hopeful = TwoPlySearch(pessimism=0.0)._reply_value(position)
-        fearful = TwoPlySearch(pessimism=1.0)._reply_value(position)
+        hopeful = ThreePlySearch(pessimism=0.0)._reply_value(position)
+        fearful = ThreePlySearch(pessimism=1.0)._reply_value(position)
 
         self.assertLessEqual(fearful, hopeful)
 
@@ -160,13 +160,55 @@ class CoiledBodyRegressionTest(unittest.TestCase):
     def test_the_one_cell_pocket_is_scored_as_the_death_it_is(self):
         context = self._board()
         position = Position.from_context(context)
-        search = TwoPlySearch()
+        search = ThreePlySearch()
 
         self.assertLess(search._value(position, Direction.LEFT), DEATH_SCORE / 2)
         self.assertGreater(search._value(position, Direction.RIGHT), 0)
 
     def test_the_bot_no_longer_plays_the_move_that_killed_it(self):
-        self.assertEqual(TwoPlySearch().best_move(self._board()), Direction.RIGHT)
+        self.assertEqual(ThreePlySearch().best_move(self._board()), Direction.RIGHT)
+
+
+class ThirdPlyTest(unittest.TestCase):
+    """A position from a simulated match (seed 9, 19x17) where looking one
+    move further changes the answer.
+
+    Our head sits directly above the opponent's. Stepping DOWN lands on the
+    one cell their head can take next, so after their reply we have nowhere
+    to go -- but the board *right now* looks roomy, so a search that stops
+    at their reply rates it fine. The third ply is what prices it.
+    """
+
+    def _board(self) -> SafetyContext:
+        rows = [
+            _row("*", 17),
+            _row("", 17),
+            _row("", 17),
+            _row("    aaaaaaa", 17),
+            _row("    A", 17),
+            _row("", 17),
+            _row(" *  Bbbb", 17),
+        ] + [_row("", 17) for _ in range(12)]
+        return _context(rows, side="A")
+
+    def test_the_fatal_step_has_no_room_left_once_they_answer(self):
+        context = self._board()
+
+        self.assertEqual(context.space_after(Direction.DOWN), 0)
+        self.assertGreater(context.space_after(Direction.LEFT), 300)
+
+    def test_the_search_does_not_step_onto_the_cell_they_are_taking(self):
+        self.assertNotEqual(ThreePlySearch().best_move(self._board()), Direction.DOWN)
+
+
+class OurBestTest(unittest.TestCase):
+    def test_no_legal_follow_up_is_scored_as_the_death_it_is(self):
+        # Our head boxed in on all four sides: whatever the opponent just
+        # played, we are dead next move.
+        rows = ["| a   |", "|aAa  |", "| a  B|", "|     |"]
+        position = Position.from_context(_context(rows))
+
+        self.assertEqual(ThreePlySearch()._our_best(position), DEATH_SCORE)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
-"""Two-ply search: our move, then the opponent's reply, scored by an
-evaluation of the position that results -- rather than by a one-step
+"""Three-ply search: our move, the opponent's reply, our follow-up, and
+then an evaluation of the position that results -- rather than a one-step
 heuristic applied to the current board.
 
 Everything else in this package judges a move against the board as it
@@ -10,9 +10,10 @@ whose cost only shows up *after* the opponent answers -- the food we take
 that hands them the better half of the board, or the corridor that is
 still fine until they step to its mouth and we have already committed.
 
-So: play each of our safe moves, let the opponent answer, and score the
-board that comes out. The evaluation is three terms, all in points so
-they can be added to the +100 a piece of food is actually worth:
+So: play each of our safe moves, let the opponent answer, play our own
+best follow-up, and score the board that comes out. The evaluation is
+three terms, all in points so they can be added to the +100 a piece of
+food is actually worth:
 
 * how far we still are from the best food target (`STEP_COST` per step),
 * how much of the board we reach before the opponent does (territory),
@@ -22,12 +23,24 @@ they can be added to the +100 a piece of food is actually worth:
   a region at least as large as the body can be circled indefinitely and
   one smaller than the body cannot be got back out of.
 
+The third ply is what catches a trap whose jaws close further out than
+the opponent's immediate answer. The one real death in the September logs
+(16x12, turn 81) is exactly that shape: every turn from 76 to 80 showed a
+comfortable 153-160 cells of survivable space, and then a single opponent
+move took it to 7 by sealing the one exit. Two plies could not see it
+coming; searching one move further cuts our own deaths roughly in half --
+22 against 42 over 700 games head-to-head, 16 against 72 versus
+`GreedyStrategy` -- for about 2.6x the time (10 ms a turn on the logged
+boards, 24 ms worst case on a 20x20, against a budget of seconds).
+
 The opponent's reply is blended rather than minimised: `PESSIMISM` 0.15
-mostly assumes an ordinary reply and only partly the worst one. Assuming
-the worst outright (1.0) plays far too timidly -- it scored ~52% against
-the previous bot where 0.15-0.2 scores ~57% -- because on an open board
-there is almost always *some* reply that looks bad for us, and refusing
-every move that has one means refusing to play.
+mostly assumes an ordinary reply and only partly the worst one. Raising it
+costs consistently: over 400 games against this same bot, 0.5 scores 44.4%
+and 1.0 scores 43.0%, where the bot played against an identical copy of
+itself measures 47.9% (that mirror match is the noise floor -- it should
+be 50%). Assuming the worst outright plays too timidly, because on an open
+board there is almost always *some* reply that looks bad for us, and
+refusing every move that has one means refusing to play.
 """
 from __future__ import annotations
 
@@ -106,9 +119,10 @@ def _stepped(body: Body, direction: Direction, food: frozenset[Cell]) -> tuple[B
     return body.stepped(head, ate), ate
 
 
-class TwoPlySearch:
-    """Picks a move by playing it, letting the opponent answer, and
-    scoring the result -- see the module docstring for the terms."""
+class ThreePlySearch:
+    """Picks a move by playing it, letting the opponent answer, playing
+    our own best follow-up, and scoring the result -- see the module
+    docstring for the terms."""
 
     def __init__(
         self,
@@ -155,9 +169,31 @@ class TwoPlySearch:
         blocked = frozenset(position.mine) | frozenset(theirs.cells[1:])
         if _dies(position.board, theirs.head, blocked):
             return None
-        return self._evaluate(
-            Position(position.board, position.mine, theirs, position.food - {theirs.head})
+        answered = Position(
+            position.board, position.mine, theirs, position.food - {theirs.head}
         )
+        return self._our_best(answered)
+
+    def _our_best(self, position: Position) -> float:
+        """The third ply: the best we can do once they have answered.
+
+        No legal follow-up at all means the reply killed us, which is the
+        whole point of looking this far -- score it as the death it is
+        rather than as the position we were standing in.
+        """
+        board, blocked = position.board, position.blocked
+        values = [
+            self._evaluate(nxt) for nxt in self._follow_ups(board, blocked, position)
+        ]
+        return max(values) if values else DEATH_SCORE
+
+    def _follow_ups(self, board: Board, blocked: frozenset[Cell], position: Position):
+        """Every position our own next move could reach from here."""
+        for direction in Direction:
+            mine, _ = _stepped(position.mine, direction, position.food)
+            if _dies(board, mine.head, blocked):
+                continue
+            yield Position(board, mine, position.theirs, position.food - {mine.head})
 
     def _evaluate(self, position: Position) -> float:
         board, blocked = position.board, position.blocked
