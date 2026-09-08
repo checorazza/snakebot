@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 
 LOGS_DIR = Path("logs")
 TRAINING_DATA_DIR = LOGS_DIR / "training data"
+ABORTED_DIR = LOGS_DIR / "aborted"
 
 _UNSAFE_FILENAME_CHARS = re.compile(r"[^A-Za-z0-9_-]+")
 
@@ -42,7 +43,7 @@ class GameHistory:
         player_2: str = "?",
         winner: str | None = None,
     ) -> None:
-        target_dir = LOGS_DIR if winner in self._our_usernames else TRAINING_DATA_DIR
+        target_dir = self._target_dir(winner)
         target_dir.mkdir(parents=True, exist_ok=True)
         path = target_dir / _filename(game_id, player_1, player_2, winner)
         try:
@@ -51,6 +52,23 @@ class GameHistory:
             logger.info("saved %s", path)
         except OSError as e:
             logger.warning("could not write game log: %s", e)
+
+    def _target_dir(self, winner: str | None) -> Path:
+        """Where a finished game's log belongs.
+
+        Three outcomes, not two. A game the server ends with no winner at
+        all never finished -- the connection dropped, or it was abandoned
+        -- and it says nothing about how the bot plays. Those used to land
+        in TRAINING_DATA_DIR alongside real defeats, which is worse than
+        useless: in one 28-game session 17 of the 20 files there were
+        aborts, and read at face value they say "the bot dies at turn 7".
+        It doesn't. It had answered every single turn and was still alive
+        on the final board of all seventeen. The real record in that
+        session was 8-2-1.
+        """
+        if winner in self._our_usernames:
+            return LOGS_DIR
+        return TRAINING_DATA_DIR if winner else ABORTED_DIR
 
 
 def clear_logs(logs_dir: Path = LOGS_DIR) -> int:

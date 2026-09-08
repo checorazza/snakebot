@@ -76,7 +76,7 @@ class GameHistoryTest(unittest.TestCase):
             os.chdir(tmp_dir)
             try:
                 history.write("abcdefgh-1234", player_1="Alice", player_2="Bob", winner=None)
-                logged_files = os.listdir(os.path.join("logs", "training data"))
+                logged_files = os.listdir(os.path.join("logs", "aborted"))
             finally:
                 os.chdir(cwd)
 
@@ -134,12 +134,11 @@ class GameHistoryTest(unittest.TestCase):
                 self.assertEqual(len(top_level_files), 1)
                 self.assertFalse(training_data_exists)
 
-    def test_a_non_win_for_us_is_saved_under_training_data(self):
-        # Opponent won, a tie, and no winner recorded (unfinished match) --
-        # none of these are a win for either of our own usernames, so all
-        # three should be filed under logs/training data/ instead of the
-        # top-level logs/ folder, for separating losses out for analysis.
-        for winner in ("Cobra", "tie", None):
+    def test_a_real_defeat_or_tie_is_saved_under_training_data(self):
+        # A finished game that we did not win: the opponent won, or it was
+        # a tie. Either way it is evidence about how the bot plays, so it
+        # belongs with the material kept for analysis.
+        for winner in ("Cobra", "tie"):
             with self.subTest(winner=winner):
                 history = GameHistory(our_usernames=OUR_USERNAMES)
                 history.log_event("game-id", {"event": "your_turn"})
@@ -160,6 +159,32 @@ class GameHistoryTest(unittest.TestCase):
 
                 self.assertEqual(top_level_files, [])
                 self.assertEqual(len(training_data_files), 1)
+
+    def test_a_game_with_no_winner_is_filed_apart_from_real_defeats(self):
+        """An abandoned game is not a loss.
+
+        The server ends a game with no winner when it never finished --
+        the connection dropped, or it gave up on the match. Filing those
+        with real defeats poisoned the folder they are studied from: one
+        28-game session left 17 aborts among 20 "losses", and read as
+        defeats they suggested the bot was dying around turn 7 when it had
+        answered every turn and was still alive on every final board.
+        """
+        history = GameHistory(our_usernames=OUR_USERNAMES)
+        history.log_event("game-id", {"event": "your_turn"})
+
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            os.chdir(tmp_dir)
+            try:
+                history.write("game-id", player_1="Alice", player_2="Bob", winner=None)
+                aborted = os.listdir(os.path.join("logs", "aborted"))
+                training_data = os.path.isdir(os.path.join("logs", "training data"))
+            finally:
+                os.chdir(cwd)
+
+        self.assertEqual(len(aborted), 1)
+        self.assertFalse(training_data, "an abort must not land with the real defeats")
 
     def test_without_configured_usernames_everything_goes_to_training_data(self):
         # No our_usernames passed at all -- nothing can ever be recognized
