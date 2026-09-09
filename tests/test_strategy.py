@@ -31,14 +31,14 @@ class GreedyStrategyTest(unittest.TestCase):
             _row("  A"),
             _row(""),
             _row(""),
-            _row("        *"),
+            _row("        1"),
             _row(""),
-            _row("            *"),
+            _row("            1"),
             _row(""),
             _row(""),
             _row(""),
             _row("           bb"),
-            _row("      *    B"),
+            _row("      1    B"),
         ]
         data = {
             "board": "\n".join(rows) + "\n",
@@ -95,7 +95,7 @@ class GreedyStrategyTest(unittest.TestCase):
 
     def test_moves_toward_nearest_food(self):
         # Head 'A' at (1,1) on an open board with food two cells to the right.
-        board = Board.parse(_row("") + "\n" + _row(" A  *") + "\n" + _row(""))
+        board = Board.parse(_row("") + "\n" + _row(" A  1") + "\n" + _row(""))
         state = TurnState(
             game_id="g_1", turn_token="t_1", board=board, side="A", score_1=0, score_2=0
         )
@@ -112,7 +112,7 @@ class GreedyStrategyTest(unittest.TestCase):
         # one step to the left, inside a 1-cell pocket sealed by our own
         # body -- picking it would strand us there. Up/down/right lead to
         # open space instead.
-        rows = ["a    ", "*A   ", "a    "]
+        rows = ["a    ", "1A   ", "a    "]
         board = Board.parse("\n".join("|" + r + "|" for r in rows))
         state = TurnState(
             game_id="g_1", turn_token="t_1", board=board, side="A", score_1=0, score_2=0
@@ -157,9 +157,9 @@ class GreedyStrategyTest(unittest.TestCase):
             return "|" + "".join(chars) + "|"
 
         rows = [_row_with({}) for _ in range(11)]
-        rows[4] = _row_with({4: "*", 9: "A"})  # our head; nearer, unwinnable food
+        rows[4] = _row_with({4: "1", 9: "A"})  # our head; nearer, unwinnable food
         rows[7] = _row_with({3: "B"})  # opponent head
-        rows[10] = _row_with({11: "*"})  # farther, winnable food
+        rows[10] = _row_with({11: "1"})  # farther, winnable food
 
         board = Board.parse("\n".join(rows))
         state = TurnState(
@@ -188,7 +188,7 @@ class GreedyStrategyTest(unittest.TestCase):
             return "|" + "".join(chars) + "|"
 
         rows = [_row_with({}) for _ in range(5)]
-        rows[2] = _row_with({3: "*", 6: "A", 10: "*", 11: "*"})  # near/lone, head, far/paired x2
+        rows[2] = _row_with({3: "1", 6: "A", 10: "1", 11: "1"})  # near/lone, head, far/paired x2
 
         board = Board.parse("\n".join(rows))
         state = TurnState(
@@ -215,7 +215,7 @@ class GreedyStrategyTest(unittest.TestCase):
                 chars[col] = ch
             return "|" + "".join(chars) + "|"
 
-        board = Board.parse(_row_with({0: "*", 1: "*", 10: "A", 13: "*"}))
+        board = Board.parse(_row_with({0: "1", 1: "1", 10: "A", 13: "1"}))
         state = TurnState(
             game_id="g_1", turn_token="t_1", board=board, side="A", score_1=0, score_2=0
         )
@@ -229,11 +229,11 @@ class GreedyStrategyTest(unittest.TestCase):
         # only two neighbors are both our own body) -- straight-line
         # distance says it's close, but there's no path to it at all.
         rows = [
-            "*a   ",
+            "1a   ",
             "a    ",
             "  A  ",
             "     ",
-            "    *",
+            "    1",
         ]
         board = Board.parse("\n".join("|" + r + "|" for r in rows))
         state = TurnState(
@@ -251,7 +251,7 @@ class GreedyStrategyTest(unittest.TestCase):
         # case above, which still leaves other, reachable food on the board.
         rows = [
             "  aaa  ",
-            "  a*a  ",
+            "  a1a  ",
             "  aaa  ",
             "       ",
             "   A   ",
@@ -314,7 +314,7 @@ class TrapDetectionStrategyTest(unittest.TestCase):
         # make it tempting.
         rows = [
             "  a   ",
-            "* A   ",
+            "1 A   ",
             "aa    ",
             "      ",
             "      ",
@@ -345,14 +345,14 @@ class TrapDetectionStrategyTest(unittest.TestCase):
             _row("  A"),
             _row(""),
             _row(""),
-            _row("        *"),
+            _row("        1"),
             _row(""),
-            _row("            *"),
+            _row("            1"),
             _row(""),
             _row(""),
             _row(""),
             _row("           bb"),
-            _row("      *    B"),
+            _row("      1    B"),
         ]
         data = {
             "board": "\n".join(rows) + "\n",
@@ -445,7 +445,7 @@ class LookaheadStrategyTest(unittest.TestCase):
         # exit is back through our own current head.
         rows = [
             "  a   ",
-            "* A   ",
+            "1 A   ",
             "aa    ",
             "      ",
             "      ",
@@ -468,7 +468,7 @@ class LookaheadStrategyTest(unittest.TestCase):
         # multi-turn simulation sees the pocket runs out of room almost
         # immediately (survives 1 more move) while the corridor comfortably
         # survives the full lookahead horizon.
-        row = "B*.A..........b"
+        row = "B1.A..........b"
         board = Board.parse("|" + row + "|")
         state = TurnState(
             game_id="g_1", turn_token="t_1", board=board, side="A", score_1=0, score_2=0
@@ -488,14 +488,14 @@ class LookaheadStrategyTest(unittest.TestCase):
             _row("  A"),
             _row(""),
             _row(""),
-            _row("        *"),
+            _row("        1"),
             _row(""),
-            _row("            *"),
+            _row("            1"),
             _row(""),
             _row(""),
             _row(""),
             _row("           bb"),
-            _row("      *    B"),
+            _row("      1    B"),
         ]
         data = {
             "board": "\n".join(rows) + "\n",
@@ -537,7 +537,7 @@ class LookaheadStrategyTest(unittest.TestCase):
         self.assertEqual(direction, Direction.DOWN)
 
     def test_moves_toward_nearest_food_when_all_directions_survive_fully(self):
-        board = Board.parse(_row("") + "\n" + _row(" A  *") + "\n" + _row(""))
+        board = Board.parse(_row("") + "\n" + _row(" A  1") + "\n" + _row(""))
         state = TurnState(
             game_id="g_1", turn_token="t_1", board=board, side="A", score_1=0, score_2=0
         )
@@ -620,7 +620,7 @@ class FoodSeekingMoveTest(unittest.TestCase):
         rows = [
             _row("aaaaaaA"),
             _row("a"),
-            _row("a  *"),
+            _row("a  1"),
             _row(""),
         ]
         context = SafetyContext.for_turn(
@@ -630,7 +630,7 @@ class FoodSeekingMoveTest(unittest.TestCase):
             )
         )
 
-        move = _food_seeking_move(context, context.safe_moves)
+        move = _food_seeking_move(context, context.safe_moves, 1)
 
         self.assertEqual(move, Direction.DOWN)
 
@@ -643,6 +643,6 @@ class FoodSeekingMoveTest(unittest.TestCase):
             )
         )
 
-        move = _food_seeking_move(context, context.safe_moves)
+        move = _food_seeking_move(context, context.safe_moves, 1)
 
         self.assertEqual(move, _roomiest(context, context.safe_moves))

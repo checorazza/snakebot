@@ -11,6 +11,7 @@ from abc import ABC, abstractmethod
 from game.board import Board
 from game.direction import Direction, step
 from game.safety import SafetyContext
+from game.sequence import edible
 from game.simulate import deepest_survivable
 from game.state import TurnState
 from game.trap import is_trap
@@ -70,7 +71,7 @@ class GreedyStrategy(Strategy):
             # out of -- take whichever leaves the most room, not the food
             return _roomiest(context, context.safe_moves)
 
-        return _food_seeking_move(context, roomy)
+        return _food_seeking_move(context, roomy, state.wanted)
 
 
 class TrapDetectionStrategy(Strategy):
@@ -105,7 +106,7 @@ class TrapDetectionStrategy(Strategy):
             # whichever leaves the most room, not the food
             return _roomiest(context, context.safe_moves)
 
-        return _food_seeking_move(context, open_directions)
+        return _food_seeking_move(context, open_directions, state.wanted)
 
 
 class LookaheadStrategy(Strategy):
@@ -156,7 +157,7 @@ class LookaheadStrategy(Strategy):
             # lookahead horizon -- take whichever lasts longest, not the food
             return candidates[0]
 
-        return _food_seeking_move(context, candidates)
+        return _food_seeking_move(context, candidates, state.wanted)
 
 
 def _roomy_moves(context: SafetyContext, min_area: int) -> list[Direction]:
@@ -208,7 +209,9 @@ def _room(context: SafetyContext, direction: Direction) -> tuple[int, int]:
     return context.space_after(direction), context.space_after(direction, contested=False)
 
 
-def _food_seeking_move(context: SafetyContext, candidates: list[Direction]) -> Direction:
+def _food_seeking_move(
+    context: SafetyContext, candidates: list[Direction], wanted: int
+) -> Direction:
     """Shared tail end of `GreedyStrategy`/`TrapDetectionStrategy`/
     `LookaheadStrategy`: among `candidates` (each already past that
     strategy's own extra safety filter), head for the best food target if
@@ -221,7 +224,9 @@ def _food_seeking_move(context: SafetyContext, candidates: list[Direction]) -> D
     already reasoned about is the one the move actually pursues.
     """
     board, me, opponent, blocked = context.board, context.me, context.opponent, context.blocked
-    target = _best_food_target(board, me.head, opponent.head if opponent else None, blocked)
+    target = _best_food_target(
+        board, me.head, opponent.head if opponent else None, blocked, wanted
+    )
     if target is None:
         return _roomiest(context, candidates)
     return min(candidates, key=_Approach(context, target).cost)
@@ -273,6 +278,7 @@ def _best_food_target(
     head: tuple[int, int],
     opponent_head: tuple[int, int] | None,
     blocked: frozenset[tuple[int, int]],
+    wanted: int,
 ) -> tuple[int, int] | None:
     """The food worth heading for: among food we'd reach before the
     opponent (if any is winnable; otherwise any food we can reach at all),
@@ -293,7 +299,7 @@ def _best_food_target(
     the second hop the same as the first below, instead of half: ~47% vs
     ~44% wins over 600 matches, the rest ties.
     """
-    food = board.food_positions()
+    food = edible(board, wanted)
     if not food:
         return None
 
