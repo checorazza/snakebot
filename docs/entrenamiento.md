@@ -19,10 +19,20 @@ El nombre del archivo es
 `game_<jugador1>_vs_<jugador2>_winner-<ganador>_<id>.log`.
 
 [`history/game_history.py`](../history/game_history.py) separa las partidas
-según el resultado:
+según el resultado, en **tres** carpetas:
 
 - `logs/` — las que ganamos.
-- `logs/training data/` — las demás (derrotas, empates, partidas cortadas).
+- `logs/training data/` — derrotas y empates reales, o sea partidas que
+  terminaron y dicen algo sobre cómo juega el bot.
+- `logs/aborted/` — partidas que el servidor cerró **sin ganador**: se cortó
+  la conexión o las abandonó. No son derrotas.
+
+Esa tercera carpeta existe por una lección cara. Antes todo lo que no fuera
+victoria caía en `training data`, y en una sesión de 28 partidas eso dejó 17
+partidas abortadas mezcladas con 3 derrotas reales. Leídas como derrotas
+sugerían que el bot se moría cerca del turno 7; no se moría — había
+contestado **todos** los turnos y seguía vivo en el tablero final de las 17.
+El récord real de esa sesión era 8-2-1.
 
 Quién es "nosotros" sale de `OUR_USERNAMES` en el `.env`, porque el bot puede
 correr bajo distintas cuentas.

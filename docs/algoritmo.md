@@ -77,11 +77,11 @@ Cada táctica resuelve el movimiento a su manera.
 - **`AttackStrategy`** minimiza el espacio alcanzable del rival, desempatando
   por el espacio que nos deja a nosotros. Cerrar la salida ajena desde adentro
   de un corredor propio es cómo un ataque se convierte en un intercambio.
-- **`FoodStrategy`** delega en la búsqueda a dos plies, que es lo que sigue.
+- **`FoodStrategy`** delega en la búsqueda a tres plies, que es lo que sigue.
 - **`SurvivalStrategy`** y **`TerritoryStrategy`** maximizan espacio
   alcanzable, la primera filtrando además las jugadas que nos aíslan.
 
-## La búsqueda a dos plies
+## La búsqueda a tres plies
 
 Vive en [`game/search.py`](../game/search.py) y es lo que corre en el 98% de
 los turnos.
@@ -91,8 +91,18 @@ está ahora**. Eso no puede ver una jugada cuyo costo aparece *después* de que
 el rival responde: la comida que tomamos y que le entrega la mitad buena del
 tablero, o el corredor que está bien hasta que el rival se para en su boca.
 
-Entonces: se juega cada movimiento seguro, se deja que el rival responda, y se
-puntúa el tablero que queda.
+Entonces: se juega cada movimiento seguro, se deja que el rival responda, se
+juega nuestra mejor continuación, y se puntúa el tablero que queda.
+
+**El tercer ply** es el que ve una trampa que se cierra más allá de la
+respuesta inmediata del rival. La única muerte real de los logs de septiembre
+(16x12, turno 81) tiene exactamente esa forma: entre los turnos 76 y 80 el
+espacio sobrevivible se mantuvo cómodo en 153-160 celdas, y una sola jugada
+del rival lo llevó a 7 al sellar la única salida. Con dos plies era invisible.
+
+Mirar un movimiento más **baja nuestras muertes casi a la mitad**: 22 contra
+42 en 700 partidas mano a mano, y 16 contra 72 frente a `GreedyStrategy`.
+Cuesta unas 2,6 veces más tiempo, que sigue siendo nada.
 
 ### La evaluación
 
@@ -134,10 +144,10 @@ Si **todas** las respuestas del rival lo matan, la posición vale
 
 ### Costo
 
-Unos 4 ms por turno de promedio y 11 ms en el peor caso sobre los tableros
-reales de los logs (todos 15x15). El costo sigue al área: en un 12x12 baja a
-2 ms de promedio y en un 20x20 sube a 8 ms, con picos de 10 ms. El servidor
-da tiempo de sobra en cualquiera de las medidas.
+Unos 10 ms por turno de promedio y 20 ms en el peor caso sobre los tableros
+reales de los logs. El costo sigue al área: en un 20x20 sube a 18 ms de
+promedio con picos de 24 ms. El servidor da tiempo de sobra en cualquiera de
+las medidas.
 
 ### Sobre el tamaño variable del tablero
 

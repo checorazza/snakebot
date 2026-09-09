@@ -10,14 +10,15 @@ cada movimiento y cómo se mide si un cambio es una mejora.
 | --- | --- |
 | [reglas-del-juego.md](reglas-del-juego.md) | Las reglas del Snake del challenge y el protocolo websocket |
 | [arquitectura.md](arquitectura.md) | Las capas del proyecto y el recorrido completo de un turno |
-| [algoritmo.md](algoritmo.md) | Cómo se elige el movimiento: análisis, tácticas y búsqueda a dos plies |
+| [algoritmo.md](algoritmo.md) | Cómo se elige el movimiento: análisis, tácticas y búsqueda a tres plies |
 | [entrenamiento.md](entrenamiento.md) | La arena offline y cómo medir un cambio sin engañarse |
 | [desarrollo.md](desarrollo.md) | Puesta en marcha, tests, lint y lo que exige CI |
 
 ## En una página
 
 El bot se conecta por websocket al servidor del challenge. En cada turno
-recibe un tablero de 15x15 en texto y responde con una dirección. Gana el que
+recibe un tablero en texto —de medida variable, sorteada por partida— y
+responde con una dirección. Gana el que
 tenga más puntos cuando se agotan los 300 movimientos, y morir cuesta tanto
 (1500 puntos de diferencia) que casi toda la lógica está construida alrededor
 de no hacerlo.
@@ -32,8 +33,8 @@ La decisión de cada turno pasa por tres etapas:
    territorio.
 3. La táctica elegida decide el movimiento concreto. La que corre casi
    siempre es la de comida, que delega en **`game.search`**: juega cada
-   movimiento posible, deja que el rival responda y puntúa el tablero
-   resultante.
+   movimiento posible, deja que el rival responda, juega nuestra mejor
+   continuación y puntúa el tablero resultante.
 
 Todo lo que se afirma acá sobre las reglas salió de leer los logs de partidas
 reales, no de la documentación del challenge, que no detalla la variante de

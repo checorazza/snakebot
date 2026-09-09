@@ -23,7 +23,7 @@ main.py                        elige entre conectarse o reproducir un log
   │     direction.py           las cuatro direcciones y sus desplazamientos
   │     safety.py              qué es seguro este turno (incl. celdas disputadas)
   │     bodies.py              orden cabeza-cola, y si ese orden es confiable
-  │     search.py              búsqueda a dos plies + evaluación de posición
+  │     search.py              búsqueda a tres plies + evaluación de posición
   │     analysis.py            qué TIPO de situación es este turno
   │     simulate.py            cuántos turnos se sobrevive desde una celda
   │     trap.py                ¿esta jugada nos encierra en un bolsillo?
