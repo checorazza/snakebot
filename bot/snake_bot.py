@@ -8,6 +8,7 @@ from bot.matchmaking import ChallengePolicy
 from bot.strategy import Strategy
 from client.protocol import Action, Event
 from client.websocket_client import WebSocketClient
+from game.sequence import SequenceTracker
 from game.state import TurnState
 from history.game_history import GameHistory
 
@@ -36,6 +37,10 @@ class SnakeBot:
         # the filter existed -- see `bot.matchmaking`.
         self._challenges = challenges or ChallengePolicy()
         self._client: WebSocketClient | None = None
+        # Which digit each game is up to. The board alone doesn't say --
+        # it's the one piece of state that has to survive between turns
+        # (see `game.sequence`).
+        self._sequence = SequenceTracker()
         # list_users has no handler here -- it's informational only,
         # nothing to react to yet -- so it's simply absent from the table.
         self._handlers: dict[str, Callable[[dict], Awaitable[None]]] = {
@@ -82,6 +87,7 @@ class SnakeBot:
         state = TurnState.from_event_data(data)
         self._history.log_event(state.game_id, {"event": Event.YOUR_TURN, "data": data})
 
+        state.wanted = self._sequence.wanted_for(state)
         direction = self._strategy.choose_direction(state)
         move = {
             "game_id": state.game_id,
@@ -96,6 +102,7 @@ class SnakeBot:
         if not game_id:
             return
         self._history.log_event(game_id, {"event": Event.GAME_OVER, "data": data})
+        self._sequence.forget(game_id)
         self._history.write(
             game_id,
             player_1=data.get("player_1", "?"),
