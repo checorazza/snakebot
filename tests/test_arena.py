@@ -138,7 +138,7 @@ class SnakeGameMoveTest(unittest.TestCase):
         game.apply("A", Direction.DOWN)
 
         self.assertEqual(game.length("A"), 4)
-        self.assertEqual(game.scores["A"], 1 + FOOD_POINTS)
+        self.assertEqual(game.scores["A"], FOOD_POINTS)
 
     def test_eaten_food_is_replaced_the_same_turn(self):
         game = _game()

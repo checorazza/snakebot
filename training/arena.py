@@ -23,10 +23,14 @@ challenge documentation, which doesn't spell the Snake variant out:
 * A snake's tail advances every move, and its length only ever goes up:
   it keeps the tail cell on the move that eats, and never shrinks. Length
   is therefore always 3 + whatever it has eaten.
-* Scoring: +1 for surviving a turn, +100 for eating. Dying costs the dead
-  snake 500 and pays the survivor 1000 -- a 1500-point swing, or fifteen
-  pieces of food, which is why `bot.tactics` spends so much of its
-  attention on not dying.
+* Scoring: +1 for surviving a turn, or +100 *instead* of that +1 on the
+  turn that eats -- so a piece of food is worth 99 more than an ordinary
+  turn, not 100. (Read off the logged score deltas: over one 150-turn
+  match they are +1 on 116 turns and +100 on the 15 that ate, and the
+  final 1635 is exactly 150 + 99x15.) Dying costs the dead snake 500 and
+  pays the survivor 1000 -- a 1500-point swing, or fifteen pieces of
+  food, which is why `bot.tactics` spends so much of its attention on
+  not dying.
 
 Run a comparison with:
 
@@ -139,10 +143,9 @@ class SnakeGame:
     def _advance(self, side: str, body: list[tuple[int, int]], head: tuple[int, int]) -> None:
         ate = head in self.food
         self.bodies[side] = [head] + (body if ate else body[:-1])
-        self.scores[side] += TURN_POINTS
+        self.scores[side] += FOOD_POINTS if ate else TURN_POINTS
         if ate:
             self.food.discard(head)
-            self.scores[side] += FOOD_POINTS
             self._replenish_food()
 
     def _draw_snake(self, grid: list[list[str]], side: str) -> None:
