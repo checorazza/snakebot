@@ -2,9 +2,15 @@
 
 Confirmed from real match logs: each row is wrapped in `|...|` border
 characters and is `cols` characters wide inside them; there are `rows`
-rows. Cells are `' '` (empty), `'*'` (food), or a snake marker -- 'A'/'B'
-for a head, 'a'/'b' for body -- whichever letter belongs to a given side
-is resolved in `game.snake`, not here.
+rows. Cells are `' '` (empty), a digit `'1'`-`'9'` (food), or a snake
+marker -- 'A'/'B' for a head, 'a'/'b' for body -- whichever letter
+belongs to a given side is resolved in `game.snake`, not here.
+
+Food used to be an unnumbered `'*'`. It is numbered now, and the number
+is the whole of the new rule: only one digit is edible at any moment
+(see `game.sequence`), the rest cost 500 points to touch. So a food
+cell's *value* matters as much as its position, and `food_digits`
+rather than `food_positions` is what the search actually wants.
 
 The size is **not** fixed: every match is dealt a board with each side
 drawn between 12 and 20, and it needn't be square. Nothing here assumes
@@ -23,7 +29,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, field
 
-FOOD_MARKER = "*"
+FOOD_MARKERS = "123456789"
 
 
 @dataclass
@@ -67,7 +73,11 @@ class Board:
         ]
 
     def food_positions(self) -> list[tuple[int, int]]:
-        return self.find_all(FOOD_MARKER)
+        return self.find_all(*FOOD_MARKERS)
+
+    def food_digits(self) -> dict[tuple[int, int], int]:
+        """Every food cell and the digit written on it."""
+        return {pos: int(self.at(*pos)) for pos in self.food_positions()}
 
     def reachable_area(self, start: tuple[int, int], blocked: frozenset[tuple[int, int]]) -> int:
         """Count cells reachable from `start` by flood-fill, without crossing `blocked` cells or the edge.

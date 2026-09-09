@@ -5,12 +5,12 @@ from game.board import Board, parse_size
 
 class BoardTest(unittest.TestCase):
     def test_parses_rows(self):
-        board = Board.parse("..*\n...\n...")
+        board = Board.parse("..1\n...\n...")
         self.assertEqual(board.height, 3)
         self.assertEqual(board.width, 3)
 
     def test_finds_food(self):
-        board = Board.parse("..*\n...\n.*.")
+        board = Board.parse("..1\n...\n.1.")
         self.assertEqual(sorted(board.food_positions()), [(0, 2), (2, 1)])
 
     def test_empty_board(self):
@@ -21,7 +21,7 @@ class BoardTest(unittest.TestCase):
 
     def test_strips_pipe_border_from_real_server_rows(self):
         # Rows as actually sent by the server: wrapped in `|...|`.
-        board = Board.parse("|..*|\n|...|\n|.*.|")
+        board = Board.parse("|..1|\n|...|\n|.1.|")
         self.assertEqual(board.height, 3)
         self.assertEqual(board.width, 3)
         self.assertEqual(sorted(board.food_positions()), [(0, 2), (2, 1)])
@@ -35,7 +35,7 @@ class BoardTest(unittest.TestCase):
         self.assertFalse(board.in_bounds(-1, 0))
 
     def test_at(self):
-        board = Board.parse("|.A*|")
+        board = Board.parse("|.A1|")
         self.assertEqual(board.at(0, 1), "A")
 
     def test_reachable_area_on_open_board(self):
@@ -102,15 +102,15 @@ class DeclaredSizeTest(unittest.TestCase):
     were trimmed would otherwise shrink the board -- see game/board.py."""
 
     def test_a_non_square_board_keeps_its_own_shape(self):
-        board = Board.parse("|aaA  |\n|  *  |\n|Bbb  |")
+        board = Board.parse("|aaA  |\n|  1  |\n|Bbb  |")
 
         self.assertEqual((board.height, board.width), (3, 5))
 
     def test_trimmed_rows_are_padded_back_to_the_declared_width(self):
-        board = Board.parse("|aaA|\n|  *|\n|Bbb|", size=(3, 6))
+        board = Board.parse("|aaA|\n|  1|\n|Bbb|", size=(3, 6))
 
         self.assertEqual((board.height, board.width), (3, 6))
-        self.assertEqual(board.rows, ["aaA   ", "  *   ", "Bbb   "])
+        self.assertEqual(board.rows, ["aaA   ", "  1   ", "Bbb   "])
         self.assertEqual(board.at(0, 5), " ")
 
     def test_missing_rows_are_filled_in_as_empty(self):
@@ -124,7 +124,7 @@ class DeclaredSizeTest(unittest.TestCase):
         self.assertEqual(board.rows, ["aaA", "..."])
 
     def test_without_a_declared_size_the_string_speaks_for_itself(self):
-        board = Board.parse("|aaA|\n|  *|", size=None)
+        board = Board.parse("|aaA|\n|  1|", size=None)
 
         self.assertEqual((board.height, board.width), (2, 3))
 
