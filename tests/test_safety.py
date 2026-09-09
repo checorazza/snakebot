@@ -10,8 +10,11 @@ def _row(content: str, width: int = 15) -> str:
     return "|" + content.ljust(width) + "|"
 
 
-def _state(board: Board, side: str = "A") -> TurnState:
-    return TurnState(game_id="g_1", turn_token="t_1", board=board, side=side, score_1=0, score_2=0)
+def _state(board: Board, side: str = "A", wanted: int = 1) -> TurnState:
+    return TurnState(
+        game_id="g_1", turn_token="t_1", board=board, side=side,
+        score_1=0, score_2=0, wanted=wanted,
+    )
 
 
 class ForTurnTest(unittest.TestCase):
@@ -63,6 +66,39 @@ class SafeMovesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WrongDigitTest(unittest.TestCase):
+    """Only one digit may be eaten; the rest cost 500, so they are struck
+    off the candidate list -- but never at the price of a legal move."""
+
+    def _context(self, rows, wanted=1):
+        board = Board.parse("\n".join(rows))
+        return SafetyContext.for_turn(_state(board, wanted=wanted))
+
+    def test_a_move_onto_a_digit_we_do_not_want_is_dropped(self):
+        # RIGHT eats a 4 while we want the 1; LEFT and DOWN are clean.
+        context = self._context(["| A4|", "|   |"], wanted=1)
+
+        self.assertNotIn(Direction.RIGHT, context.safe_moves)
+        self.assertIn(Direction.RIGHT, context.survivable_moves)
+
+    def test_the_digit_we_do_want_is_left_alone(self):
+        context = self._context(["| A4|", "|   |"], wanted=4)
+
+        self.assertIn(Direction.RIGHT, context.safe_moves)
+
+    def test_a_wrong_digit_is_taken_rather_than_dying(self):
+        # Walled in on three sides with only a 7 to step on: it costs 500,
+        # which still beats the 1500 a death costs.
+        context = self._context(["|aA7|", "|aaa|"], wanted=2)
+
+        self.assertEqual(context.safe_moves, [Direction.RIGHT])
+
+    def test_an_empty_neighbourhood_is_unaffected(self):
+        context = self._context(["| A |", "|   |"], wanted=1)
+
+        self.assertEqual(sorted(context.safe_moves), sorted(context.survivable_moves))
 
 
 class ContestedCellsTest(unittest.TestCase):
