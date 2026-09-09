@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import tkinter as tk
 
-from game.board import Board
+from game.board import FOOD_MARKERS, Board
 from game.snake import opponent_snake, own_snake
 
 CELL_SIZE = 24
@@ -15,6 +15,8 @@ CELL_SIZE = 24
 COLOR_BACKGROUND = "#1e1e1e"
 COLOR_GRID = "#333333"
 COLOR_FOOD = "#f5c518"
+COLOR_FOOD_TEXT = "#1e1e1e"
+LEGACY_FOOD = "*"  # unnumbered food, so old logs still replay
 COLOR_OWN_HEAD = "#43a047"
 COLOR_OWN_BODY = "#a5d6a7"
 COLOR_OPPONENT_HEAD = "#e53935"
@@ -45,12 +47,20 @@ class BoardCanvas:
         size = self._cell_size
         x0, y0 = col * size, row * size
         x1, y1 = x0 + size, y0 + size
-        color = _cell_color(board.at(row, col), (row, col), me, opponent)
+        cell = board.at(row, col)
+        color = _cell_color(cell, (row, col), me, opponent)
         canvas.create_rectangle(x0, y0, x1, y1, fill=color, outline=COLOR_GRID)
+        if cell in FOOD_MARKERS:
+            # The digit is the whole point of a piece now -- which one it
+            # is decides whether eating it pays or costs 500.
+            canvas.create_text(
+                (x0 + x1) / 2, (y0 + y1) / 2, text=cell,
+                fill=COLOR_FOOD_TEXT, font=("TkDefaultFont", max(size // 2, 6), "bold"),
+            )
 
 
 def _cell_color(cell: str, pos: tuple[int, int], me, opponent) -> str:
-    if cell == "*":
+    if cell in FOOD_MARKERS or cell == LEGACY_FOOD:
         return COLOR_FOOD
     if _occupies(me, pos):
         return _snake_color(pos, me, COLOR_OWN_HEAD, COLOR_OWN_BODY)
