@@ -9,7 +9,7 @@ import unittest
 
 from game.state import TurnState
 
-_BOARD = "|aaA  |\n|  *  |\n|Bbb  |"
+_BOARD = "|aaA  |\n|  1  |\n|Bbb  |"
 
 
 def _payload(**extra) -> dict:
@@ -67,7 +67,7 @@ class BoardSizeTest(unittest.TestCase):
         self.assertEqual((state.board.height, state.board.width), (3, 5))
 
     def test_a_trimmed_board_is_rescued_by_the_declared_size(self):
-        trimmed = _payload(board="|aaA|\n|  *|\n|Bbb|", board_size="3x5")
+        trimmed = _payload(board="|aaA|\n|  1|\n|Bbb|", board_size="3x5")
 
         state = TurnState.from_event_data(trimmed)
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from game.board import Board, parse_size
+from game.sequence import FIRST_WANTED, declared_wanted
 
 
 @dataclass
@@ -15,9 +16,15 @@ class TurnState:
     score_1: int
     score_2: int
     remaining_moves: int = 0
+    # The digit we must eat next (see `game.sequence`). The server is not
+    # known to state it; when it doesn't, `wanted_declared` stays False and
+    # `bot.snake_bot` fills the field in from what we have eaten so far.
+    wanted: int = FIRST_WANTED
+    wanted_declared: bool = False
 
     @classmethod
     def from_event_data(cls, data: dict) -> "TurnState":
+        declared = declared_wanted(data)
         return cls(
             game_id=data["game_id"],
             turn_token=data["turn_token"],
@@ -26,6 +33,8 @@ class TurnState:
             score_1=data.get("score_1", 0),
             score_2=data.get("score_2", 0),
             remaining_moves=data.get("remaining_moves", 0),
+            wanted=declared if declared is not None else FIRST_WANTED,
+            wanted_declared=declared is not None,
         )
 
 
