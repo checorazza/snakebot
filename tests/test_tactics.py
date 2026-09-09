@@ -220,14 +220,14 @@ class EscapeStrategyTest(unittest.TestCase):
             _row("  A"),
             _row(""),
             _row(""),
-            _row("        *"),
+            _row("        1"),
             _row(""),
-            _row("            *"),
+            _row("            1"),
             _row(""),
             _row(""),
             _row(""),
             _row("           bb"),
-            _row("      *    B"),
+            _row("      1    B"),
         ]
         data = {
             "board": "\n".join(rows) + "\n",
@@ -279,7 +279,7 @@ class AttackStrategyTest(unittest.TestCase):
         # Same 2x2 sealed room as GreedyStrategyTest's trap regression,
         # with an opponent present too -- confirms the trap filter is
         # applied before ranking by opponent-space reduction, not after.
-        rows = ["  a   ", "* A  b", "aa    "]
+        rows = ["  a   ", "1 A  b", "aa    "]
         state = _state(Board.parse("\n".join("|" + r + "|" for r in rows)))
 
         move = AttackStrategy().choose_move(state, _NEUTRAL)
@@ -349,7 +349,7 @@ class AggressiveStrategyTest(unittest.TestCase):
         self.assertEqual(move, Direction.RIGHT)
 
     def test_does_not_wall_itself_into_a_sealed_room_to_attack(self):
-        rows = ["  a   ", "* A  b", "aa    "]
+        rows = ["  a   ", "1 A  b", "aa    "]
         state = _state(Board.parse("\n".join("|" + r + "|" for r in rows)))
 
         move = AggressiveStrategy().choose_move(state, _NEUTRAL)
@@ -381,14 +381,14 @@ class AggressiveStrategyTest(unittest.TestCase):
 
 class FoodStrategyTest(unittest.TestCase):
     def test_moves_toward_reachable_food(self):
-        state = _state(Board.parse(_row("") + "\n" + _row(" A  *") + "\n" + _row("")))
+        state = _state(Board.parse(_row("") + "\n" + _row(" A  1") + "\n" + _row("")))
 
         move = FoodStrategy().choose_move(state, _NEUTRAL)
 
         self.assertEqual(move, Direction.RIGHT)
 
     def test_avoids_a_dead_end_even_when_food_is_inside_it(self):
-        rows = ["a    ", "*A   ", "a    "]
+        rows = ["a    ", "1A   ", "a    "]
         state = _state(Board.parse("\n".join("|" + r + "|" for r in rows)))
 
         move = FoodStrategy().choose_move(state, _NEUTRAL)
@@ -405,7 +405,7 @@ class FoodStrategyTest(unittest.TestCase):
     def test_gives_up_on_food_when_every_move_leads_somewhere_too_tight(self):
         # A five-cell snake with one free cell below its head and the food
         # sitting in it: eating here fills the only pocket we have.
-        rows = ["|aaA|", "|aa*|"]
+        rows = ["|aaA|", "|aa1|"]
         state = _state(Board.parse("\n".join(rows)))
 
         move = FoodStrategy().choose_move(state, _NEUTRAL)
@@ -430,7 +430,7 @@ class FoodStrategyTest(unittest.TestCase):
 
 class SurvivalStrategyTest(unittest.TestCase):
     def test_avoids_a_sealed_room_even_though_it_is_roomy_by_size(self):
-        rows = ["  a   ", "* A   ", "aa    "]
+        rows = ["  a   ", "1 A   ", "aa    "]
         state = _state(Board.parse("\n".join("|" + r + "|" for r in rows)))
 
         move = SurvivalStrategy().choose_move(state, _NEUTRAL)
@@ -567,14 +567,14 @@ class LoggedDeathRegressionTest(unittest.TestCase):
     def test_does_not_step_into_the_sealed_corridor_from_game_37aa1108(self):
         rows = [
             _row(""),
-            _row("      *"),
-            _row("*"),
+            _row("      1"),
+            _row("1"),
             _row(""),
             _row(""),
             _row(""),
             _row("    a"),
             _row("    aaaaaA"),
-            _row("      aa *"),
+            _row("      aa 1"),
             _row("        B"),
             _row("        b"),
             _row("bbbbbbbbb"),
@@ -591,18 +591,18 @@ class LoggedDeathRegressionTest(unittest.TestCase):
         rows = [
             _row("   bbbbbb"),
             _row("   bbbbbb"),
-            _row("   b   *b"),
+            _row("   b   1b"),
             _row("   b"),
             _row("   b A"),
             _row("   b aaa"),
             _row("   bB  a"),
             _row("       a"),
             _row("       a"),
-            _row("       a  *"),
+            _row("       a  1"),
             _row("       a"),
             _row("       a"),
             _row("       a"),
-            _row(" *     a"),
+            _row(" 1     a"),
             _row("       aaaa"),
         ]
 

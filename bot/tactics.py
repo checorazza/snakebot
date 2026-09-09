@@ -194,7 +194,7 @@ class FoodStrategy(Strategy):
         if context is None or not context.safe_moves:
             return random.choice(list(Direction))
 
-        return self._search.best_move(context)
+        return self._search.best_move(context, state.wanted)
 
 
 class SurvivalStrategy(Strategy):
