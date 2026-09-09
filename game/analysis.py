@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 from game.board import Board
 from game.direction import Direction, step
+from game.chain import best_chain
 from game.safety import SafetyContext
 from game.simulate import deepest_survivable
 from game.snake import Snake
@@ -86,6 +87,7 @@ def analyze(state: TurnState, *, survival_depth: int = DEFAULT_SURVIVAL_DEPTH) -
         my_reachable_space,
         opponent_reachable_space,
         board_crowded,
+        state.wanted,
     )
 
 
@@ -128,6 +130,7 @@ def _safe_analysis(
     my_reachable_space: int,
     opponent_reachable_space: int,
     board_crowded: bool,
+    wanted: int,
 ) -> GameAnalysis:
     survival = {
         d: 1 + deepest_survivable(board, step(me.head, d), blocked, survival_depth - 1) for d in safe
@@ -142,7 +145,7 @@ def _safe_analysis(
         board, me, opponent, safe, opponent_reachable_space
     )
     can_reach_food, food_race_winnable, food_opportunity_score = _food_scores(
-        board, me, opponent, blocked
+        board, me, opponent, blocked, wanted
     )
 
     return GameAnalysis(
@@ -190,53 +193,50 @@ def _attack_opportunity_score(
 
 
 def _food_scores(
-    board: Board, me: Snake, opponent: Snake | None, blocked: frozenset[tuple[int, int]]
+    board: Board,
+    me: Snake,
+    opponent: Snake | None,
+    blocked: frozenset[tuple[int, int]],
+    wanted: int,
 ) -> tuple[bool, bool, float]:
     """(can_reach_food, food_race_winnable, food_opportunity_score).
 
-    Scored on the closest food we'd actually get to *first*, not simply
-    the closest one. Reporting the nearest food's race made
-    `bot.tactics.StrategySelector` abandon food entirely whenever the
-    opponent happened to be nearer to one piece -- even with two others
-    sitting uncontested -- which cost 34% of the turns in the logged
-    full-length losses. There's a second piece of food on the board
-    whenever the first is contested; the useful question is whether any
-    of them is winnable.
+    Scored on the best *run* of bites available rather than on the nearest
+    piece (`game.chain`). Asking only about the digit we are allowed to
+    eat right now would hand the turn to the survival and territory tiers
+    on 95.5% of turns, because that digit is usually not on the board --
+    and those tiers have no idea food exists, so the bot would sit out the
+    game. A run that opens with a 500-point bite is still food; it is the
+    only kind there usually is.
+
+    The race question is kept but means less than it did: the opponent is
+    on a cycle of their own, so a piece we want is one they have about a
+    one-in-nine reason to touch.
     """
-    reachable, my_distances = _reachable_food(board, me, blocked)
-    if not reachable:
-        # Covers both "no food on the board at all" and "food exists but
-        # none of it is reachable" -- both report the same all-zero result.
+    my_distances = board.distances_from(me.head, blocked)
+    chain = best_chain(board.food_digits(), wanted, my_distances)
+    if chain is None:
+        # Nothing on the board is worth eating at any price -- every run
+        # would cost more than it pays.
         return False, False, 0.0
 
-    winnable = _winnable_food(board, opponent, blocked, reachable, my_distances)
-    target = min(winnable or reachable, key=lambda pos: my_distances[pos])
-    score = _food_opportunity_score(board, my_distances[target], bool(winnable))
-    return True, bool(winnable), score
+    winnable = _wins_the_race(board, opponent, blocked, chain.target, my_distances)
+    score = _food_opportunity_score(board, my_distances[chain.target], winnable)
+    return True, winnable, score
 
 
-def _reachable_food(
-    board: Board, me: Snake, blocked: frozenset[tuple[int, int]]
-) -> tuple[list[tuple[int, int]], dict[tuple[int, int], int]]:
-    my_distances = board.distances_from(me.head, blocked)
-    reachable = [pos for pos in board.food_positions() if pos in my_distances]
-    return reachable, my_distances
-
-
-def _winnable_food(
+def _wins_the_race(
     board: Board,
     opponent: Snake | None,
     blocked: frozenset[tuple[int, int]],
-    reachable: list[tuple[int, int]],
+    target: tuple[int, int],
     my_distances: dict[tuple[int, int], int],
-) -> list[tuple[int, int]]:
-    """The reachable food we'd get to strictly before the opponent."""
+) -> bool:
+    """Whether we'd reach the run's first bite before the opponent could."""
     if opponent is None:
-        return list(reachable)
-    their_distances = board.distances_from(opponent.head, blocked)
-    return [
-        pos for pos in reachable if my_distances[pos] < their_distances.get(pos, float("inf"))
-    ]
+        return True
+    theirs = board.distances_from(opponent.head, blocked)
+    return my_distances[target] < theirs.get(target, float("inf"))
 
 
 def _food_opportunity_score(board: Board, nearest_distance: int, race_winnable: bool) -> float:

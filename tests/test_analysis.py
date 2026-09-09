@@ -96,7 +96,7 @@ class AnalyzeTest(unittest.TestCase):
 
     def test_food_reachable_and_winnable_scores_positively(self):
         rows = [_row("") for _ in range(5)]
-        rows[2] = _row("  A  *        ")
+        rows[2] = _row("  A  1        ")
         state = _state(Board.parse("\n".join(rows)))
 
         analysis = analyze(state)
@@ -106,7 +106,7 @@ class AnalyzeTest(unittest.TestCase):
         self.assertGreater(analysis.food_opportunity_score, 0.0)
 
     def test_food_sealed_behind_a_wall_is_unreachable(self):
-        rows = ["  aaa  ", "  a*a  ", "  aaa  ", "       ", "   A   "]
+        rows = ["  aaa  ", "  a1a  ", "  aaa  ", "       ", "   A   "]
         state = _state(Board.parse("\n".join("|" + r.ljust(7) + "|" for r in rows)))
 
         analysis = analyze(state)
@@ -116,7 +116,7 @@ class AnalyzeTest(unittest.TestCase):
         self.assertEqual(analysis.food_opportunity_score, 0.0)
 
     def test_food_race_lost_to_a_closer_opponent(self):
-        rows = [_row("B"), _row(""), _row(""), _row("    *"), _row("          A")]
+        rows = [_row("B"), _row(""), _row(""), _row("    1"), _row("          A")]
         state = _state(Board.parse("\n".join(rows)))
 
         analysis = analyze(state)
@@ -149,9 +149,9 @@ class FoodRaceTest(unittest.TestCase):
 
     def test_winnable_when_a_further_piece_is_ours_even_if_the_nearest_is_not(self):
         rows = [
-            _row("A  *B"),   # the opponent is one step from the food at (0, 3)
+            _row("A  1B"),   # the opponent is one step from the food at (0, 3)
             _row(""),
-            _row("*"),       # ...but this one is three steps away for us, and six for them
+            _row("1"),       # ...but this one is three steps away for us, and six for them
         ]
         state = _state(Board.parse("\n".join(rows)))
 
@@ -164,7 +164,7 @@ class FoodRaceTest(unittest.TestCase):
         rows = [
             _row("A"),
             _row(""),
-            _row("   *B"),
+            _row("   1B"),
         ]
         state = _state(Board.parse("\n".join(rows)))
 
