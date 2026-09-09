@@ -11,13 +11,13 @@ that hands them the better half of the board, or the corridor that is
 still fine until they step to its mouth and we have already committed.
 
 So: play each of our safe moves, let the opponent answer, play our own
-best follow-up, and score the board that comes out. Food eaten anywhere
-in that tree is worth `FOOD_SCORE`, ours positive and theirs negative,
-and the position it leaves behind is worth three terms:
+best follow-up, and score the board that comes out. A bite taken anywhere
+in that tree is scored by `game.sequence` -- `digit * 100` for the one
+digit we are allowed to eat, minus 500 for any of the other four -- and
+the position it leaves behind is worth three terms:
 
-* what the food still on the board is worth to us (`FOOD_WEIGHT`,
-  discounted `FOOD_DECAY` per step away, counting only the pieces we
-  would reach before the opponent does),
+* what the best run of bites on the board is worth (`game.chain`, each
+  bite discounted `FOOD_DECAY` per step away),
 * how much of the board we reach before the opponent does (territory),
 * how much room we have left, with a pocket too small for our own body
   scored as the death it is: a snake's tail advances every move but its
@@ -48,15 +48,18 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from game.bodies import Body, order_body
+from game.chain import DEFAULT_DECAY, best_chain
 from game.board import Board
 from game.direction import Direction, step
 from game.safety import SafetyContext
+from game.sequence import FIRST_WANTED, after_eating, score_for
 
 Cell = tuple[int, int]
 
-# Points, to match the server's own scale: a piece of food is 100, and
-# dying costs 500 while paying the survivor 1000 (see `training.arena`).
-FOOD_SCORE = 100.0
+# Points, to match the server's own scale: dying costs 500 and pays the
+# survivor 1000 (see `training.arena`), so a death swings 1500. What a
+# bite is worth is `game.sequence`'s business now, not a constant here:
+# it runs from +900 for a wanted 9 down to -500 for anything unwanted.
 DEATH_SCORE = -1500.0
 KILL_SCORE = 1500.0
 
@@ -72,13 +75,25 @@ KILL_SCORE = 1500.0
 # reading -- at worst it costs us a legal move in a tight spot, where the
 # alternative is discovering the hard way that it was a wall.
 #
-# `FOOD_DECAY` is the one setting the ranking is really sensitive to:
-# over 800 games apiece, 0.75 scores 60.6% and 0.80 scores 62.9%, against
-# the 50.1% an unchanged copy scores. Territory and space were swept in
-# the same round and are a plateau -- 20/35/55/70/85/110 for territory
-# and 60/100/150 for space all land inside the noise of each other.
-FOOD_WEIGHT = 100.0
-FOOD_DECAY = 0.80
+# `FOOD_WEIGHT` is not a free parameter, whatever its name suggests: the
+# food term is denominated in real points now (`game.chain` values a run
+# at what its bites pay), and so is the score `_advanced` hands out when
+# the search actually takes one. Scaling one and not the other prices
+# *approaching* a run differently from *eating* it, and the bot plays the
+# difference. At 2.0 it hovers next to food it never takes -- 0.19 right
+# bites a game against a mean score of -161, where 1.0 scores 3.28 and
+# +1348. At 0.5 it under-rates the approach and eats 0.48. Leave it at 1.
+#
+# Territory and space were re-swept under the numbered rules, 200 games
+# apiece against `GreedyStrategy`. Space is flat (0: 82.0%, 100: 81.5%,
+# 300: 81.2%) and 100 is kept for want of a reason to move it. Territory
+# is flat downward and steeply bad upward -- 0: 81.5%, 55: 81.5%,
+# 200: 70.5%, 600: 65.0% -- because a big territory term crowds out the
+# food term it is now denominated against. 0 scores the same and eats
+# slightly more, but that is measured against an opponent who doesn't
+# contest space; 55 is kept as the reading that doesn't overfit to it.
+FOOD_WEIGHT = 1.0
+FOOD_DECAY = DEFAULT_DECAY
 TERRITORY_WEIGHT = 55.0
 SPACE_WEIGHT = 100.0
 PESSIMISM = 0.15
@@ -94,34 +109,48 @@ class Position:
     board: Board
     mine: Body
     theirs: Body | None
-    food: frozenset[Cell]
+    food: tuple[tuple[Cell, int], ...]  # (cell, digit), frozen so Position stays hashable
+    wanted: int = FIRST_WANTED
 
     @property
     def blocked(self) -> frozenset[Cell]:
         return frozenset(self.mine) | frozenset(self.theirs or ())
 
+    @property
+    def digits(self) -> dict[Cell, int]:
+        return dict(self.food)
+
+    def without(self, cell: Cell) -> tuple[tuple[Cell, int], ...]:
+        """The food left once whatever is on `cell` has been eaten."""
+        return tuple((pos, digit) for pos, digit in self.food if pos != cell)
+
     @classmethod
-    def from_context(cls, context: SafetyContext) -> "Position":
+    def from_context(cls, context: SafetyContext, wanted: int = FIRST_WANTED) -> "Position":
         opponent = context.opponent
         return cls(
             board=context.board,
             mine=order_body(context.me.head, context.me.occupied),
             theirs=order_body(opponent.head, opponent.occupied) if opponent else None,
-            food=frozenset(context.board.food_positions()),
+            food=tuple(sorted(context.board.food_digits().items())),
+            wanted=wanted,
         )
 
 
-def _stepped(body: Body, direction: Direction, food: frozenset[Cell]) -> tuple[Body, bool]:
-    """The body after moving one step, and whether that step ate.
+def _stepped(
+    body: Body, direction: Direction, food: dict[Cell, int]
+) -> tuple[Body, int | None]:
+    """The body after moving one step, and the digit that step ate (None
+    if it ate nothing).
 
     The tail cell is released on an ordinary move and kept when the step
     eats -- the only way a snake ever gets longer here -- except that a
     body whose ordering wasn't forced by the board keeps every cell, since
-    we don't know which one the tail is (see `game.bodies`).
+    we don't know which one the tail is (see `game.bodies`). A wrong digit
+    is still swallowed, so it still grows us; it just costs 500 points.
     """
     head = step(body.head, direction)
-    ate = head in food
-    return body.stepped(head, ate), ate
+    eaten = food.get(head)
+    return body.stepped(head, eaten is not None), eaten
 
 
 class ThreePlySearch:
@@ -143,22 +172,47 @@ class ThreePlySearch:
         self._space_weight = space_weight
         self._pessimism = pessimism
 
-    def best_move(self, context: SafetyContext) -> Direction:
-        """The highest-scoring of `context.safe_moves`. Callers handle the
-        case where nothing is safe -- by then every move is equally lost."""
-        position = Position.from_context(context)
-        return max(context.safe_moves, key=lambda d: self._value(position, d))
+    def best_move(self, context: SafetyContext, wanted: int = FIRST_WANTED) -> Direction:
+        """The highest-scoring move. Callers handle the case where nothing
+        survives -- by then every move is equally lost.
+
+        Ranged over `survivable_moves` rather than `safe_moves`, which is
+        the one place that distinction matters: `safe_moves` strikes off
+        bites on digits we don't want, because the tactics that can't
+        reason about food would otherwise walk onto them for a cell of
+        room. This can reason about them -- a wrong bite is priced at its
+        real -500 by `_advanced` -- and paying that 500 to step the cycle
+        onto a digit the board actually holds is the whole of `game.chain`.
+        """
+        position = Position.from_context(context, wanted)
+        return max(context.survivable_moves, key=lambda d: self._value(position, d))
 
     def _value(self, position: Position, direction: Direction) -> float:
         """What `direction` is worth. Only ever called for a direction in
         `SafetyContext.safe_moves`, so the move itself can't be the fatal
         one -- `Position.blocked` is the same set `safe_moves` filtered on."""
-        mine, ate = _stepped(position.mine, direction, position.food)
-        gained = FOOD_SCORE if ate else 0.0
-        after = Position(position.board, mine, position.theirs, position.food - {mine.head})
+        gained, after = self._advanced(position, direction)
         if position.theirs is None:
             return gained + self._evaluate(after)
         return gained + self._reply_value(after)
+
+    def _advanced(self, position: Position, direction: Direction) -> tuple[float, Position]:
+        """Our move: what it scores, and the position it leaves.
+
+        Scoring is `game.sequence`'s, so taking the wanted digit pays
+        `digit * 100` and taking any other costs 500 -- and either way the
+        cycle moves on, because a swallowed digit is gone from the board
+        whether or not it was the one we wanted.
+        """
+        mine, eaten = _stepped(position.mine, direction, position.digits)
+        if eaten is None:
+            return 0.0, Position(
+                position.board, mine, position.theirs, position.food, position.wanted
+            )
+        return float(score_for(eaten, position.wanted)), Position(
+            position.board, mine, position.theirs,
+            position.without(mine.head), after_eating(eaten, position.wanted),
+        )
 
     def _reply_value(self, position: Position) -> float:
         """What the position is worth once the opponent has answered."""
@@ -171,16 +225,22 @@ class ThreePlySearch:
         return self._pessimism * worst + (1 - self._pessimism) * typical
 
     def _after_reply(self, position: Position, direction: Direction) -> float | None:
-        """`None` for a reply that kills the opponent -- they won't play it."""
-        theirs, ate = _stepped(position.theirs, direction, position.food)
+        """`None` for a reply that kills the opponent -- they won't play it.
+
+        What their bite is worth to *them* is unknowable from here: they
+        are on a cycle of their own and we don't track it, so a digit that
+        pays us 700 might cost them 500. It is scored at nothing rather
+        than guessed. What does matter, and is modelled, is that the piece
+        is gone afterwards -- if it was the one we wanted, our own food
+        term drops to zero on its own.
+        """
+        theirs, eaten = _stepped(position.theirs, direction, position.digits)
         blocked = frozenset(position.mine) | frozenset(theirs.cells[1:])
         if _dies(position.board, theirs.head, blocked):
             return None
-        answered = Position(
-            position.board, position.mine, theirs, position.food - {theirs.head}
-        )
-        taken = FOOD_SCORE if ate else 0.0
-        return self._our_best(answered) - taken
+        food = position.food if eaten is None else position.without(theirs.head)
+        answered = Position(position.board, position.mine, theirs, food, position.wanted)
+        return self._our_best(answered)
 
     def _our_best(self, position: Position) -> float:
         """The third ply: the best we can do once they have answered.
@@ -194,14 +254,12 @@ class ThreePlySearch:
 
     def _follow_ups(self, position: Position):
         """Every position our own next move could reach from here, paired
-        with what that move eats on the way."""
+        with what that move scores on the way."""
         board, blocked = position.board, position.blocked
         for direction in Direction:
-            mine, ate = _stepped(position.mine, direction, position.food)
-            if _dies(board, mine.head, blocked):
+            if _dies(board, step(position.mine.head, direction), blocked):
                 continue
-            gained = FOOD_SCORE if ate else 0.0
-            yield gained, Position(board, mine, position.theirs, position.food - {mine.head})
+            yield self._advanced(position, direction)
 
     def _evaluate(self, position: Position) -> float:
         board, blocked = position.board, position.blocked
@@ -211,7 +269,7 @@ class ThreePlySearch:
 
         cells = max(board.height * board.width, 1)
         return (
-            self._food_weight * _food_value(position, reach, blocked, self._food_decay)
+            self._food_weight * _food_value(position, reach, self._food_decay)
             + self._territory_weight * _territory(position, reach, blocked) / cells
             + self._space_weight * len(reach) / cells
         )
@@ -229,44 +287,27 @@ def _doomed(space: int, length: int) -> float:
     return DEATH_SCORE * (1 - space / length)
 
 
-def _food_value(
-    position: Position, reach: dict[Cell, int], blocked: frozenset[Cell], decay: float
-) -> float:
-    """What the food still on the board is worth from here: every piece we
-    would reach before the opponent does, discounted `decay` per step away.
+def _food_value(position: Position, reach: dict[Cell, int], decay: float) -> float:
+    """What the board's food is worth from here: the best run of bites we
+    could start, discounted by how far off each one is (`game.chain`).
 
-    This used to be the distance to a single target, re-chosen at every
-    leaf, which cost three separate things. Candidate moves were scored
-    against *different* targets, so a move could come out ahead purely by
-    giving up on the far food and measuring something nearer; two pieces
-    side by side counted no more than one; and the target selection falls
-    back to any reachable food when nothing is winnable, so we chased
-    pieces the opponent was always going to reach first. In the logged
-    losses we converted 16.9% of the food the opponent was nearer to, and
-    only 77.1% of the food *we* were nearer to, against 89.4% in the wins.
+    This was the distance to the single digit we were allowed to eat,
+    which is right but nearly always zero -- that digit is on the board
+    about 4.5% of the time, because food only respawns when something is
+    eaten and a bot that eats nothing never changes the board. Valuing the
+    whole run instead is what lets the search see that a 500-point bite it
+    doesn't want is the entry fee for the three that follow.
 
-    Summing over the food instead scores 62.9% and 64.6% across two
-    800-game runs on separate seeds, where an unchanged copy scores 50.1%,
-    and it holds against the other strategies here as well: greedy 58.5%
-    -> 74.5%, trap 68.5% -> 82.0%, lookahead 60.5% -> 77.5%.
+    Never negative: eating is a choice, so a run that would lose points is
+    simply declined and the board is worth nothing rather than something
+    bad. There is no race against the opponent for any of it, either --
+    they are on a cycle of their own, so the digit we need is one they
+    have about a one-in-nine reason to want.
     """
     if not position.food:
         return 0.0
-    theirs = _their_distances(position, blocked)
-    return sum(decay ** reach[cell] for cell in position.food if _ours(cell, reach, theirs))
-
-
-def _their_distances(position: Position, blocked: frozenset[Cell]) -> dict[Cell, int]:
-    if position.theirs is None:
-        return {}
-    return position.board.distances_from(position.theirs.head, blocked)
-
-
-def _ours(food: Cell, reach: dict[Cell, int], theirs: dict[Cell, int]) -> bool:
-    """Food we reach strictly sooner than the opponent would. A position is
-    scored with the opponent to move, so a tie there goes to them."""
-    steps = reach.get(food)
-    return steps is not None and steps < theirs.get(food, _UNREACHABLE)
+    chain = best_chain(position.digits, position.wanted, reach, decay)
+    return chain.value if chain else 0.0
 
 
 def _territory(position: Position, reach: dict[Cell, int], blocked: frozenset[Cell]) -> int:

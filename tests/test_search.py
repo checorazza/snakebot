@@ -6,7 +6,6 @@ from game.direction import Direction
 from game.safety import SafetyContext
 from game.search import (
     DEATH_SCORE,
-    FOOD_SCORE,
     KILL_SCORE,
     Position,
     ThreePlySearch,
@@ -21,6 +20,11 @@ def _row(content: str, width: int = 15) -> str:
     return "|" + content.ljust(width) + "|"
 
 
+def _value_of(position: Position, decay: float = 0.8) -> float:
+    reach = position.board.distances_from(position.mine.head, position.blocked)
+    return _food_value(position, reach, decay)
+
+
 def _context(rows: list[str], side: str = "A") -> SafetyContext:
     state = TurnState(
         game_id="g_1", turn_token="t_1", board=Board.parse("\n".join(rows)),
@@ -31,19 +35,27 @@ def _context(rows: list[str], side: str = "A") -> SafetyContext:
 
 class SteppedTest(unittest.TestCase):
     def test_a_move_without_food_keeps_the_same_length(self):
-        body, ate = _stepped(Body(((1, 1), (1, 0)), True), Direction.RIGHT, frozenset())
+        body, eaten = _stepped(Body(((1, 1), (1, 0)), True), Direction.RIGHT, {})
 
         self.assertEqual(body.cells, ((1, 2), (1, 1)))
-        self.assertFalse(ate)
+        self.assertIsNone(eaten)
 
     def test_eating_grows_the_snake_rather_than_shifting_it(self):
-        body, ate = _stepped(Body(((1, 1), (1, 0)), True), Direction.RIGHT, frozenset({(1, 2)}))
+        body, eaten = _stepped(Body(((1, 1), (1, 0)), True), Direction.RIGHT, {(1, 2): 7})
 
         self.assertEqual(body.cells, ((1, 2), (1, 1), (1, 0)))
-        self.assertTrue(ate)
+        self.assertEqual(eaten, 7)
+
+    def test_a_wrong_digit_is_swallowed_too_and_still_grows_us(self):
+        # It costs 500 points, but it is gone from the board and we are
+        # a cell longer for it -- see game/sequence.py.
+        body, eaten = _stepped(Body(((1, 1), (1, 0)), True), Direction.RIGHT, {(1, 2): 4})
+
+        self.assertEqual(body.cells, ((1, 2), (1, 1), (1, 0)))
+        self.assertEqual(eaten, 4)
 
     def test_an_unordered_body_keeps_every_cell_rather_than_guess_a_tail(self):
-        body, ate = _stepped(Body(((1, 1), (1, 0)), False), Direction.RIGHT, frozenset())
+        body, eaten = _stepped(Body(((1, 1), (1, 0)), False), Direction.RIGHT, {})
 
         self.assertEqual(body.cells, ((1, 2), (1, 1), (1, 0)))
         self.assertFalse(body.ordered)
@@ -62,7 +74,7 @@ class PositionTest(unittest.TestCase):
     def test_blocked_covers_both_snakes(self):
         position = Position(
             board=Board.parse(_row("")), mine=Body(((0, 0), (0, 1)), True),
-            theirs=Body(((0, 5),), True), food=frozenset(),
+            theirs=Body(((0, 5),), True), food=(),
         )
 
         self.assertEqual(position.blocked, frozenset({(0, 0), (0, 1), (0, 5)}))
@@ -70,7 +82,7 @@ class PositionTest(unittest.TestCase):
     def test_blocked_is_just_us_when_the_opponent_is_gone(self):
         position = Position(
             board=Board.parse(_row("")), mine=Body(((0, 0),), True), theirs=None,
-            food=frozenset(),
+            food=(),
         )
 
         self.assertEqual(position.blocked, frozenset({(0, 0)}))
@@ -84,14 +96,14 @@ class PositionTest(unittest.TestCase):
 
 class BestMoveTest(unittest.TestCase):
     def test_heads_for_food_when_nothing_is_at_stake(self):
-        context = _context([_row(""), _row(" A  *"), _row("")])
+        context = _context([_row(""), _row(" A  1"), _row("")])
 
         self.assertEqual(ThreePlySearch().best_move(context), Direction.RIGHT)
 
     def test_refuses_a_pocket_too_small_for_our_body(self):
         # LEFT is a one-cell dead end with the food inside it; a
         # nine-cell snake cannot fit back out.
-        rows = ["|a    |", "|*A   |", "|a    |", "|aaaaa|"]
+        rows = ["|a    |", "|1A   |", "|a    |", "|aaaaa|"]
         context = _context(rows)
 
         self.assertNotEqual(ThreePlySearch().best_move(context), Direction.LEFT)
@@ -100,8 +112,8 @@ class BestMoveTest(unittest.TestCase):
         # The board from the logged loss in game 37aa1108: UP has ~200
         # cells beyond it and one once the opponent answers.
         rows = [
-            _row(""), _row("      *"), _row("*"), _row(""), _row(""), _row(""),
-            _row("    a"), _row("    aaaaaA"), _row("      aa *"), _row("        B"),
+            _row(""), _row("      1"), _row("1"), _row(""), _row(""), _row(""),
+            _row("    a"), _row("    aaaaaA"), _row("      aa 1"), _row("        B"),
             _row("        b"), _row("bbbbbbbbb"), _row(""), _row(""), _row(""),
         ]
         context = _context(rows, side="B")
@@ -109,7 +121,7 @@ class BestMoveTest(unittest.TestCase):
         self.assertNotEqual(ThreePlySearch().best_move(context), Direction.UP)
 
     def test_plays_on_with_no_opponent_left(self):
-        context = _context([_row(""), _row(" A  *"), _row("")])
+        context = _context([_row(""), _row(" A  1"), _row("")])
         context = SafetyContext(
             board=context.board, me=context.me, opponent=None, blocked=context.blocked
         )
@@ -118,68 +130,107 @@ class BestMoveTest(unittest.TestCase):
 
 
 class FoodValueTest(unittest.TestCase):
-    """The food term sums over every piece we'd win the race to, rather
-    than measuring the distance to one chosen target -- see game/search.py."""
+    """Only the digit we are allowed to eat is worth anything; the rest of
+    the board's food is a hazard, not a prize -- see game/search.py."""
 
-    def _position(self, rows: list[str]) -> Position:
-        return Position.from_context(_context(rows))
+    def _position(self, rows: list[str], wanted: int = 1) -> Position:
+        return Position.from_context(_context(rows), wanted)
 
     def test_nearer_food_is_worth_more_than_farther_food(self):
-        near = self._position(["|A*   B|"])
-        far = self._position(["|A   *B|"])
-        reach_near = near.board.distances_from(near.mine.head, near.blocked)
-        reach_far = far.board.distances_from(far.mine.head, far.blocked)
+        near = self._position(["|A1   B|"])
+        far = self._position(["|A   1B|"])
 
-        self.assertGreater(
-            _food_value(near, reach_near, near.blocked, 0.8),
-            _food_value(far, reach_far, far.blocked, 0.8),
-        )
+        self.assertGreater(_value_of(near), _value_of(far))
 
-    def test_two_pieces_are_worth_more_than_one_at_the_same_distance(self):
-        one = self._position(["|A*    B|"])
-        two = self._position(["|A*    B|", "|*      |"])
-        reach_one = one.board.distances_from(one.mine.head, one.blocked)
-        reach_two = two.board.distances_from(two.mine.head, two.blocked)
+    def test_a_run_of_digits_is_worth_paying_to_get_into(self):
+        # None of these is the 6 we want, but eating the 8 (-500) makes
+        # the 9 beside it the digit we want (+900). See game/chain.py.
+        position = self._position(["|A89   B|"], wanted=6)
 
-        self.assertGreater(
-            _food_value(two, reach_two, two.blocked, 0.8),
-            _food_value(one, reach_one, one.blocked, 0.8),
-        )
+        self.assertGreater(_value_of(position), 0.0)
 
-    def test_food_the_opponent_reaches_first_is_not_counted(self):
-        # The single piece sits one step from B and five from us.
-        position = self._position(["|A    *B|"])
-        reach = position.board.distances_from(position.mine.head, position.blocked)
+    def test_a_lone_digit_we_cannot_use_is_worth_nothing(self):
+        # A 7 with no 8 behind it is 500 points for nothing, so it is
+        # declined rather than scored as a bad board.
+        position = self._position(["|A    7 B|"], wanted=1)
 
-        self.assertEqual(_food_value(position, reach, position.blocked, 0.8), 0.0)
+        self.assertEqual(_value_of(position), 0.0)
 
-    def test_an_empty_board_is_worth_nothing_rather_than_raising(self):
+    def test_a_longer_run_beats_a_shorter_one_at_the_same_entry_price(self):
+        short = self._position(["|A45   B|"], wanted=9)
+        long_ = self._position(["|A456  B|"], wanted=9)
+
+        self.assertGreater(_value_of(long_), _value_of(short))
+
+    def test_the_wanted_digit_counts_wherever_it_sits_in_the_cycle(self):
+        near = self._position(["|A9    B|"], wanted=9)
+        far = self._position(["|A    9B|"], wanted=9)
+
+        self.assertGreater(_value_of(near), 0.0)
+        self.assertGreater(_value_of(near), _value_of(far))
+
+    def test_a_digit_the_opponent_is_nearer_to_still_counts(self):
+        # They are on a cycle of their own, so a piece we want is one they
+        # have no reason to take -- conceding it would give up food nobody
+        # is contesting.
+        position = self._position(["|A    1B|"])
+
+        self.assertGreater(_value_of(position), 0.0)
+
+    def test_a_board_with_no_food_is_worth_nothing_rather_than_raising(self):
         position = self._position(["|A     B|"])
-        reach = position.board.distances_from(position.mine.head, position.blocked)
 
-        self.assertEqual(_food_value(position, reach, position.blocked, 0.8), 0.0)
+        self.assertEqual(_value_of(position), 0.0)
 
 
 class EatenFoodTest(unittest.TestCase):
-    """Food is credited wherever in the tree it is eaten, not only on the
-    root move: `_value` scores the first step, `_our_best` the third-ply
-    follow-up, and `_after_reply` debits what the opponent takes."""
+    """A bite is scored by `game.sequence` wherever in the tree it is
+    taken: the wanted digit pays `digit * 100`, any other costs 500, and
+    the cycle moves on either way."""
 
-    def test_the_follow_up_that_eats_carries_the_food_it_took(self):
-        # Food one step to the right: the best follow-up is to take it,
-        # and it is worth the board it leaves behind *plus* the food.
-        position = Position.from_context(_context([_row(""), _row(" A*  "), _row("")]))
+    def test_taking_the_wanted_digit_pays_the_digit(self):
+        position = Position.from_context(_context([_row(""), _row(" A3  "), _row("")]), 3)
         search = ThreePlySearch()
 
-        mine, ate = _stepped(position.mine, Direction.RIGHT, position.food)
-        self.assertTrue(ate)
-        after = Position(position.board, mine, position.theirs, position.food - {mine.head})
+        gained, after = search._advanced(position, Direction.RIGHT)
 
-        self.assertEqual(search._our_best(position), FOOD_SCORE + search._evaluate(after))
+        self.assertEqual(gained, 300.0)
+        self.assertEqual(after.wanted, 4)
+        self.assertEqual(after.food, ())
 
-    def test_the_opponent_eating_is_charged_against_the_position(self):
-        rows = [_row(""), _row(" A       *B "), _row("")]
-        position = Position.from_context(_context(rows))
+    def test_taking_the_wrong_digit_costs_five_hundred(self):
+        position = Position.from_context(_context([_row(""), _row(" A3  "), _row("")]), 8)
+        search = ThreePlySearch()
+
+        gained, after = search._advanced(position, Direction.RIGHT)
+
+        self.assertEqual(gained, -500.0)
+        self.assertEqual(after.food, ())
+
+    def test_a_move_that_eats_nothing_leaves_the_cycle_alone(self):
+        position = Position.from_context(_context([_row(""), _row(" A3  "), _row("")]), 3)
+        search = ThreePlySearch()
+
+        gained, after = search._advanced(position, Direction.UP)
+
+        self.assertEqual(gained, 0.0)
+        self.assertEqual(after.wanted, 3)
+        self.assertEqual(after.food, position.food)
+
+    def test_the_follow_up_that_eats_carries_what_it_took(self):
+        # `_our_best` is a maximum over the follow-ups, so it can't be
+        # worse than the one that takes the digit and banks its worth.
+        position = Position.from_context(_context([_row(""), _row(" A1  "), _row("")]), 1)
+        search = ThreePlySearch()
+
+        gained, after = search._advanced(position, Direction.RIGHT)
+
+        self.assertEqual(gained, 100.0)
+        self.assertGreaterEqual(search._our_best(position), gained + search._evaluate(after))
+
+    def test_the_opponent_taking_our_digit_leaves_us_nothing_to_chase(self):
+        rows = [_row(""), _row(" A       1B "), _row("")]
+        position = Position.from_context(_context(rows), 1)
         search = ThreePlySearch()
 
         eats = search._after_reply(position, Direction.LEFT)
@@ -201,7 +252,7 @@ class ReplyValueTest(unittest.TestCase):
         self.assertEqual(search._reply_value(position), KILL_SCORE)
 
     def test_pessimism_shifts_the_score_toward_the_worst_reply(self):
-        rows = [_row(""), _row(" A   B"), _row(""), _row("   *")]
+        rows = [_row(""), _row(" A   B"), _row(""), _row("   1")]
         position = Position.from_context(_context(rows))
 
         hopeful = ThreePlySearch(pessimism=0.0)._reply_value(position)
@@ -222,9 +273,9 @@ class CoiledBodyRegressionTest(unittest.TestCase):
 
     def _board(self):
         rows = [
-            _row(""), _row(""), _row("       *"), _row(""), _row("  *"), _row(""),
+            _row(""), _row(""), _row("       1"), _row(""), _row("  1"), _row(""),
             _row("           aa"), _row("          aa"), _row("          aaaaa"),
-            _row("          Aaaaa"), _row("   bbb"), _row(" * b B  b"),
+            _row("          Aaaaa"), _row("   bbb"), _row(" 1 b B  b"),
             _row("   bbbbbb"), _row("   bb"), _row("   bb"),
         ]
         return _context(rows, side="B")
@@ -256,13 +307,13 @@ class ThirdPlyTest(unittest.TestCase):
 
     def _board(self) -> SafetyContext:
         rows = [
-            _row("*", 17),
+            _row("1", 17),
             _row("", 17),
             _row("", 17),
             _row("    aaaaaaa", 17),
             _row("    A", 17),
             _row("", 17),
-            _row(" *  Bbbb", 17),
+            _row(" 1  Bbbb", 17),
         ] + [_row("", 17) for _ in range(12)]
         return _context(rows, side="A")
 
