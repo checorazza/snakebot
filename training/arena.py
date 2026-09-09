@@ -5,10 +5,14 @@ Every rule here was read back out of `logs/` rather than from the
 challenge documentation, which doesn't spell the Snake variant out:
 
 * The board is dealt per match, each side drawn between 12 and 20 and not
-  necessarily square, with exactly three food on it at all times -- a
+  necessarily square, with exactly five food on it at all times -- a
   piece that gets eaten is replaced the same turn, so the count never
-  moves. (Whether the food count itself scales with the board is unknown;
-  three is what every logged match shows, all of them 15x15.)
+  moves.
+* Food is numbered 1-9 and only one digit is edible at a time, per side:
+  the one after the digit that side last ate, wrapping 9 back to 1. The
+  right digit pays `digit * 100`; any other costs 500. See `game.sequence`
+  -- and note that each side is on its own cycle, so the piece one snake
+  wants is usually worthless to the other.
 * Both snakes start three cells long and point at each other: A on row 1
   with its head at column 2, B on the second-to-last row with its head
   three columns from the right. On 15x15 that is exactly the (1,2) and
@@ -23,14 +27,15 @@ challenge documentation, which doesn't spell the Snake variant out:
 * A snake's tail advances every move, and its length only ever goes up:
   it keeps the tail cell on the move that eats, and never shrinks. Length
   is therefore always 3 + whatever it has eaten.
-* Scoring: +1 for surviving a turn, or +100 *instead* of that +1 on the
-  turn that eats -- so a piece of food is worth 99 more than an ordinary
-  turn, not 100. (Read off the logged score deltas: over one 150-turn
-  match they are +1 on 116 turns and +100 on the 15 that ate, and the
-  final 1635 is exactly 150 + 99x15.) Dying costs the dead snake 500 and
-  pays the survivor 1000 -- a 1500-point swing, or fifteen pieces of
-  food, which is why `bot.tactics` spends so much of its attention on
-  not dying.
+* Scoring: +1 for surviving a turn, or the digit's worth *instead* of
+  that +1 on the turn that eats. (Read off the logged score deltas back
+  when food was unnumbered: over one 150-turn match they were +1 on 116
+  turns and +100 on the 15 that ate, and the final 1635 is exactly
+  150 + 99x15. Whether a wrong digit's -500 likewise replaces the +1 or
+  is charged on top of it is unconfirmed, and worth one point either
+  way.) Dying costs the dead snake 500 and pays the survivor 1000 -- a
+  1500-point swing, which is why `bot.tactics` spends so much of its
+  attention on not dying.
 
 Run a comparison with:
 
@@ -45,6 +50,7 @@ from dataclasses import dataclass, field
 from bot.strategy import GreedyStrategy, LookaheadStrategy, Strategy, TrapDetectionStrategy
 from bot.tactics import TacticalStrategy
 from game.direction import Direction, step
+from game.sequence import FIRST_WANTED, after_eating, score_for
 from game.state import TurnState
 
 # Each dimension is drawn independently per match, so games are played on
@@ -53,11 +59,11 @@ from game.state import TurnState
 MIN_SIDE = 12
 MAX_SIDE = 20
 
-FOOD_ON_BOARD = 3
+FOOD_ON_BOARD = 5
+DIGITS = range(1, 10)
 TOTAL_MOVES = 300
 
 TURN_POINTS = 1
-FOOD_POINTS = 100
 DEATH_PENALTY = -500
 SURVIVOR_BONUS = 1000
 
@@ -82,7 +88,8 @@ class SnakeGame:
     cols: int = 0
     bodies: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
     scores: dict[str, int] = field(default_factory=lambda: {"A": 0, "B": 0})
-    food: set[tuple[int, int]] = field(default_factory=set)
+    food: dict[tuple[int, int], int] = field(default_factory=dict)
+    wanted: dict[str, int] = field(default_factory=lambda: {"A": FIRST_WANTED, "B": FIRST_WANTED})
     remaining: int = TOTAL_MOVES
     dead: str | None = None
 
@@ -107,8 +114,8 @@ class SnakeGame:
     def render(self) -> str:
         """The board exactly as `your_turn` sends it, borders included."""
         grid = [[" "] * self.cols for _ in range(self.rows)]
-        for row, col in self.food:
-            grid[row][col] = "*"
+        for (row, col), digit in self.food.items():
+            grid[row][col] = str(digit)
         for side in SIDES:
             self._draw_snake(grid, side)
         return "\n".join("|" + "".join(row) + "|" for row in grid) + "\n"
@@ -124,6 +131,7 @@ class SnakeGame:
                 "score_2": self.scores["B"],
                 "remaining_moves": self.remaining,
                 "board_size": self.board_size,
+                "next_digit": self.wanted[side],
             }
         )
 
@@ -141,12 +149,15 @@ class SnakeGame:
         return not (0 <= row < self.rows and 0 <= col < self.cols) or head in self.occupied
 
     def _advance(self, side: str, body: list[tuple[int, int]], head: tuple[int, int]) -> None:
-        ate = head in self.food
-        self.bodies[side] = [head] + (body if ate else body[:-1])
-        self.scores[side] += FOOD_POINTS if ate else TURN_POINTS
-        if ate:
-            self.food.discard(head)
-            self._replenish_food()
+        eaten = self.food.get(head)
+        self.bodies[side] = [head] + (body[:-1] if eaten is None else body)
+        if eaten is None:
+            self.scores[side] += TURN_POINTS
+            return
+        self.scores[side] += score_for(eaten, self.wanted[side])
+        self.wanted[side] = after_eating(eaten, self.wanted[side])
+        del self.food[head]
+        self._replenish_food()
 
     def _draw_snake(self, grid: list[list[str]], side: str) -> None:
         for row, col in self.bodies[side][1:]:
@@ -158,10 +169,10 @@ class SnakeGame:
         free = self._free_cells()
         self.rng.shuffle(free)
         while len(self.food) < FOOD_ON_BOARD and free:
-            self.food.add(free.pop())
+            self.food[free.pop()] = self.rng.choice(DIGITS)
 
     def _free_cells(self) -> list[tuple[int, int]]:
-        taken = self.occupied | self.food
+        taken = self.occupied | set(self.food)
         return [
             (r, c)
             for r in range(self.rows)

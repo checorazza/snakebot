@@ -7,7 +7,6 @@ from game.direction import Direction
 from training.arena import (
     DEATH_PENALTY,
     FOOD_ON_BOARD,
-    FOOD_POINTS,
     MAX_SIDE,
     MIN_SIDE,
     SURVIVOR_BONUS,
@@ -48,13 +47,16 @@ class SnakeGameSetupTest(unittest.TestCase):
         self.assertEqual(game.bodies["A"], [(1, 2), (1, 1), (1, 0)])
         self.assertEqual(game.bodies["B"], [(13, 12), (13, 13), (13, 14)])
 
-    def test_board_starts_with_exactly_three_pieces_of_food(self):
+    def test_board_starts_with_exactly_five_pieces_of_food(self):
         self.assertEqual(len(_game().food), FOOD_ON_BOARD)
+
+    def test_every_piece_of_food_is_a_digit_one_to_nine(self):
+        self.assertTrue(all(1 <= digit <= 9 for digit in _game().food.values()))
 
     def test_food_never_spawns_on_top_of_a_snake(self):
         game = _game()
 
-        self.assertFalse(game.food & game.occupied)
+        self.assertFalse(set(game.food) & game.occupied)
 
     def test_rendered_board_matches_the_servers_format(self):
         rows = _game().render().splitlines()
@@ -123,7 +125,7 @@ class BoardSizeTest(unittest.TestCase):
 class SnakeGameMoveTest(unittest.TestCase):
     def test_a_plain_move_shifts_the_body_and_pays_a_point(self):
         game = _game()
-        game.food = set()
+        game.food = {}
 
         game.apply("A", Direction.DOWN)
 
@@ -131,18 +133,49 @@ class SnakeGameMoveTest(unittest.TestCase):
         self.assertEqual(game.scores["A"], 1)
         self.assertIsNone(game.dead)
 
-    def test_eating_grows_the_snake_and_pays_a_hundred(self):
+    def test_eating_the_wanted_digit_grows_us_and_pays_the_digit(self):
         game = _game()
-        game.food = {(2, 2)}
+        game.food = {(2, 2): 3}
+        game.wanted["A"] = 3
 
         game.apply("A", Direction.DOWN)
 
         self.assertEqual(game.length("A"), 4)
-        self.assertEqual(game.scores["A"], FOOD_POINTS)
+        self.assertEqual(game.scores["A"], 300)
+
+    def test_eating_the_wanted_digit_moves_the_cycle_on(self):
+        game = _game()
+        game.food = {(2, 2): 3}
+        game.wanted["A"] = 3
+
+        game.apply("A", Direction.DOWN)
+
+        self.assertEqual(game.wanted["A"], 4)
+        self.assertEqual(game.wanted["B"], 1)  # the other side is on its own cycle
+
+    def test_nine_wraps_back_round_to_one(self):
+        game = _game()
+        game.food = {(2, 2): 9}
+        game.wanted["A"] = 9
+
+        game.apply("A", Direction.DOWN)
+
+        self.assertEqual(game.scores["A"], 900)
+        self.assertEqual(game.wanted["A"], 1)
+
+    def test_eating_the_wrong_digit_costs_five_hundred(self):
+        game = _game()
+        game.food = {(2, 2): 7}
+        game.wanted["A"] = 2
+
+        game.apply("A", Direction.DOWN)
+
+        self.assertEqual(game.scores["A"], -500)
+        self.assertEqual(game.length("A"), 4)  # swallowed all the same
 
     def test_eaten_food_is_replaced_the_same_turn(self):
         game = _game()
-        game.food = {(2, 2)}
+        game.food = {(2, 2): 1}
 
         game.apply("A", Direction.DOWN)
 
@@ -161,7 +194,7 @@ class SnakeGameMoveTest(unittest.TestCase):
         # A narrow board's right-hand wall arrives sooner than a wide
         # one's -- nothing here may assume 15 columns.
         game = _game(rows=12, cols=12)
-        game.food = set()
+        game.food = {}
 
         for _ in range(12):
             game.apply("A", Direction.RIGHT)
