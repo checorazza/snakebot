@@ -11,11 +11,13 @@ that hands them the better half of the board, or the corridor that is
 still fine until they step to its mouth and we have already committed.
 
 So: play each of our safe moves, let the opponent answer, play our own
-best follow-up, and score the board that comes out. The evaluation is
-three terms, all in points so they can be added to the +100 a piece of
-food is actually worth:
+best follow-up, and score the board that comes out. Food eaten anywhere
+in that tree is worth `FOOD_SCORE`, ours positive and theirs negative,
+and the position it leaves behind is worth three terms:
 
-* how far we still are from the best food target (`STEP_COST` per step),
+* what the food still on the board is worth to us (`FOOD_WEIGHT`,
+  discounted `FOOD_DECAY` per step away, counting only the pieces we
+  would reach before the opponent does),
 * how much of the board we reach before the opponent does (territory),
 * how much room we have left, with a pocket too small for our own body
   scored as the death it is: a snake's tail advances every move but its
@@ -34,13 +36,12 @@ coming; searching one move further cuts our own deaths roughly in half --
 boards, 24 ms worst case on a 20x20, against a budget of seconds).
 
 The opponent's reply is blended rather than minimised: `PESSIMISM` 0.15
-mostly assumes an ordinary reply and only partly the worst one. Raising it
-costs consistently: over 400 games against this same bot, 0.5 scores 44.4%
-and 1.0 scores 43.0%, where the bot played against an identical copy of
-itself measures 47.9% (that mirror match is the noise floor -- it should
-be 50%). Assuming the worst outright plays too timidly, because on an open
-board there is almost always *some* reply that looks bad for us, and
-refusing every move that has one means refusing to play.
+mostly assumes an ordinary reply and only partly the worst one. Assuming
+the worst outright plays too timidly, because on an open board there is
+almost always *some* reply that looks bad for us, and refusing every move
+that has one means refusing to play. Sweeping it (0.0 and 0.30, 200 games
+each) moves nothing: both land within a point of the 50% a no-op scores,
+so 0.15 stays for want of a reason to change it.
 """
 from __future__ import annotations
 
@@ -59,21 +60,25 @@ FOOD_SCORE = 100.0
 DEATH_SCORE = -1500.0
 KILL_SCORE = 1500.0
 
-# Weights, tuned over ~500-game matches per setting against every other
-# strategy in this repository. The search beats the one-step version at
-# every setting tried once the two bugs in its first draft were fixed --
-# it scored an unfittable pocket as a mild dent instead of a death, and
-# it let the head move onto the cell our own tail is vacating. Whether
-# the server actually allows that tail-follow is unknown: it never
-# happens once in 17,861 logged chances, which says only that no bot in
-# the field tries it. Treating the tail as solid (`Position.blocked`,
-# and `training.arena` likewise) is the conservative reading -- at worst
-# it costs us a legal move in a tight spot, where the alternative is
-# discovering the hard way that it was a wall.
+# Weights, tuned over 200- to 800-game matches per setting against a
+# frozen copy of the bot they were meant to beat. The search beats the
+# one-step version at every setting tried once the two bugs in its first
+# draft were fixed -- it scored an unfittable pocket as a mild dent
+# instead of a death, and it let the head move onto the cell our own tail
+# is vacating. Whether the server actually allows that tail-follow is
+# unknown: it never happens once in 17,861 logged chances, which says
+# only that no bot in the field tries it. Treating the tail as solid
+# (`Position.blocked`, and `training.arena` likewise) is the conservative
+# reading -- at worst it costs us a legal move in a tight spot, where the
+# alternative is discovering the hard way that it was a wall.
 #
-# The ranking between the top handful of settings is inside the noise of
-# 500 games; these are simply the best of them.
-STEP_COST = 6.0
+# `FOOD_DECAY` is the one setting the ranking is really sensitive to:
+# over 800 games apiece, 0.75 scores 60.6% and 0.80 scores 62.9%, against
+# the 50.1% an unchanged copy scores. Territory and space were swept in
+# the same round and are a plateau -- 20/35/55/70/85/110 for territory
+# and 60/100/150 for space all land inside the noise of each other.
+FOOD_WEIGHT = 100.0
+FOOD_DECAY = 0.80
 TERRITORY_WEIGHT = 55.0
 SPACE_WEIGHT = 100.0
 PESSIMISM = 0.15
@@ -126,12 +131,14 @@ class ThreePlySearch:
 
     def __init__(
         self,
-        step_cost: float = STEP_COST,
+        food_weight: float = FOOD_WEIGHT,
+        food_decay: float = FOOD_DECAY,
         territory_weight: float = TERRITORY_WEIGHT,
         space_weight: float = SPACE_WEIGHT,
         pessimism: float = PESSIMISM,
     ):
-        self._step_cost = step_cost
+        self._food_weight = food_weight
+        self._food_decay = food_decay
         self._territory_weight = territory_weight
         self._space_weight = space_weight
         self._pessimism = pessimism
@@ -165,14 +172,15 @@ class ThreePlySearch:
 
     def _after_reply(self, position: Position, direction: Direction) -> float | None:
         """`None` for a reply that kills the opponent -- they won't play it."""
-        theirs, _ = _stepped(position.theirs, direction, position.food)
+        theirs, ate = _stepped(position.theirs, direction, position.food)
         blocked = frozenset(position.mine) | frozenset(theirs.cells[1:])
         if _dies(position.board, theirs.head, blocked):
             return None
         answered = Position(
             position.board, position.mine, theirs, position.food - {theirs.head}
         )
-        return self._our_best(answered)
+        taken = FOOD_SCORE if ate else 0.0
+        return self._our_best(answered) - taken
 
     def _our_best(self, position: Position) -> float:
         """The third ply: the best we can do once they have answered.
@@ -181,19 +189,19 @@ class ThreePlySearch:
         whole point of looking this far -- score it as the death it is
         rather than as the position we were standing in.
         """
-        board, blocked = position.board, position.blocked
-        values = [
-            self._evaluate(nxt) for nxt in self._follow_ups(board, blocked, position)
-        ]
+        values = [gained + self._evaluate(nxt) for gained, nxt in self._follow_ups(position)]
         return max(values) if values else DEATH_SCORE
 
-    def _follow_ups(self, board: Board, blocked: frozenset[Cell], position: Position):
-        """Every position our own next move could reach from here."""
+    def _follow_ups(self, position: Position):
+        """Every position our own next move could reach from here, paired
+        with what that move eats on the way."""
+        board, blocked = position.board, position.blocked
         for direction in Direction:
-            mine, _ = _stepped(position.mine, direction, position.food)
+            mine, ate = _stepped(position.mine, direction, position.food)
             if _dies(board, mine.head, blocked):
                 continue
-            yield Position(board, mine, position.theirs, position.food - {mine.head})
+            gained = FOOD_SCORE if ate else 0.0
+            yield gained, Position(board, mine, position.theirs, position.food - {mine.head})
 
     def _evaluate(self, position: Position) -> float:
         board, blocked = position.board, position.blocked
@@ -203,7 +211,7 @@ class ThreePlySearch:
 
         cells = max(board.height * board.width, 1)
         return (
-            -self._step_cost * _distance_to_food(position, reach, blocked)
+            self._food_weight * _food_value(position, reach, blocked, self._food_decay)
             + self._territory_weight * _territory(position, reach, blocked) / cells
             + self._space_weight * len(reach) / cells
         )
@@ -221,17 +229,44 @@ def _doomed(space: int, length: int) -> float:
     return DEATH_SCORE * (1 - space / length)
 
 
-def _distance_to_food(position: Position, reach: dict[Cell, int], blocked: frozenset[Cell]) -> int:
-    """Steps to the food worth heading for, reusing the same race-aware,
-    chain-aware target selection the one-step strategies use."""
-    from bot.strategy import _best_food_target  # circular at module level
+def _food_value(
+    position: Position, reach: dict[Cell, int], blocked: frozenset[Cell], decay: float
+) -> float:
+    """What the food still on the board is worth from here: every piece we
+    would reach before the opponent does, discounted `decay` per step away.
 
-    head = position.mine.head
-    their_head = position.theirs.head if position.theirs else None
-    target = _best_food_target(position.board, head, their_head, blocked)
-    if target is None:
-        return 0
-    return reach.get(target, position.board.height + position.board.width)
+    This used to be the distance to a single target, re-chosen at every
+    leaf, which cost three separate things. Candidate moves were scored
+    against *different* targets, so a move could come out ahead purely by
+    giving up on the far food and measuring something nearer; two pieces
+    side by side counted no more than one; and the target selection falls
+    back to any reachable food when nothing is winnable, so we chased
+    pieces the opponent was always going to reach first. In the logged
+    losses we converted 16.9% of the food the opponent was nearer to, and
+    only 77.1% of the food *we* were nearer to, against 89.4% in the wins.
+
+    Summing over the food instead scores 62.9% and 64.6% across two
+    800-game runs on separate seeds, where an unchanged copy scores 50.1%,
+    and it holds against the other strategies here as well: greedy 58.5%
+    -> 74.5%, trap 68.5% -> 82.0%, lookahead 60.5% -> 77.5%.
+    """
+    if not position.food:
+        return 0.0
+    theirs = _their_distances(position, blocked)
+    return sum(decay ** reach[cell] for cell in position.food if _ours(cell, reach, theirs))
+
+
+def _their_distances(position: Position, blocked: frozenset[Cell]) -> dict[Cell, int]:
+    if position.theirs is None:
+        return {}
+    return position.board.distances_from(position.theirs.head, blocked)
+
+
+def _ours(food: Cell, reach: dict[Cell, int], theirs: dict[Cell, int]) -> bool:
+    """Food we reach strictly sooner than the opponent would. A position is
+    scored with the opponent to move, so a tie there goes to them."""
+    steps = reach.get(food)
+    return steps is not None and steps < theirs.get(food, _UNREACHABLE)
 
 
 def _territory(position: Position, reach: dict[Cell, int], blocked: frozenset[Cell]) -> int:

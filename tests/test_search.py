@@ -6,10 +6,12 @@ from game.direction import Direction
 from game.safety import SafetyContext
 from game.search import (
     DEATH_SCORE,
+    FOOD_SCORE,
     KILL_SCORE,
     Position,
     ThreePlySearch,
     _doomed,
+    _food_value,
     _stepped,
 )
 from game.state import TurnState
@@ -113,6 +115,79 @@ class BestMoveTest(unittest.TestCase):
         )
 
         self.assertIn(ThreePlySearch().best_move(context), context.safe_moves)
+
+
+class FoodValueTest(unittest.TestCase):
+    """The food term sums over every piece we'd win the race to, rather
+    than measuring the distance to one chosen target -- see game/search.py."""
+
+    def _position(self, rows: list[str]) -> Position:
+        return Position.from_context(_context(rows))
+
+    def test_nearer_food_is_worth_more_than_farther_food(self):
+        near = self._position(["|A*   B|"])
+        far = self._position(["|A   *B|"])
+        reach_near = near.board.distances_from(near.mine.head, near.blocked)
+        reach_far = far.board.distances_from(far.mine.head, far.blocked)
+
+        self.assertGreater(
+            _food_value(near, reach_near, near.blocked, 0.8),
+            _food_value(far, reach_far, far.blocked, 0.8),
+        )
+
+    def test_two_pieces_are_worth_more_than_one_at_the_same_distance(self):
+        one = self._position(["|A*    B|"])
+        two = self._position(["|A*    B|", "|*      |"])
+        reach_one = one.board.distances_from(one.mine.head, one.blocked)
+        reach_two = two.board.distances_from(two.mine.head, two.blocked)
+
+        self.assertGreater(
+            _food_value(two, reach_two, two.blocked, 0.8),
+            _food_value(one, reach_one, one.blocked, 0.8),
+        )
+
+    def test_food_the_opponent_reaches_first_is_not_counted(self):
+        # The single piece sits one step from B and five from us.
+        position = self._position(["|A    *B|"])
+        reach = position.board.distances_from(position.mine.head, position.blocked)
+
+        self.assertEqual(_food_value(position, reach, position.blocked, 0.8), 0.0)
+
+    def test_an_empty_board_is_worth_nothing_rather_than_raising(self):
+        position = self._position(["|A     B|"])
+        reach = position.board.distances_from(position.mine.head, position.blocked)
+
+        self.assertEqual(_food_value(position, reach, position.blocked, 0.8), 0.0)
+
+
+class EatenFoodTest(unittest.TestCase):
+    """Food is credited wherever in the tree it is eaten, not only on the
+    root move: `_value` scores the first step, `_our_best` the third-ply
+    follow-up, and `_after_reply` debits what the opponent takes."""
+
+    def test_the_follow_up_that_eats_carries_the_food_it_took(self):
+        # Food one step to the right: the best follow-up is to take it,
+        # and it is worth the board it leaves behind *plus* the food.
+        position = Position.from_context(_context([_row(""), _row(" A*  "), _row("")]))
+        search = ThreePlySearch()
+
+        mine, ate = _stepped(position.mine, Direction.RIGHT, position.food)
+        self.assertTrue(ate)
+        after = Position(position.board, mine, position.theirs, position.food - {mine.head})
+
+        self.assertEqual(search._our_best(position), FOOD_SCORE + search._evaluate(after))
+
+    def test_the_opponent_eating_is_charged_against_the_position(self):
+        rows = [_row(""), _row(" A       *B "), _row("")]
+        position = Position.from_context(_context(rows))
+        search = ThreePlySearch()
+
+        eats = search._after_reply(position, Direction.LEFT)
+        passes = search._after_reply(position, Direction.UP)
+
+        self.assertIsNotNone(eats)
+        self.assertIsNotNone(passes)
+        self.assertLess(eats, passes)
 
 
 class ReplyValueTest(unittest.TestCase):
