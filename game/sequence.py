@@ -1,13 +1,17 @@
 """Which digit may be eaten next, and what eating one is worth.
 
 Food is numbered now. Only one digit is edible at any moment -- the one
-after the last digit eaten, counting 1..9 and wrapping 9 back to 1 -- and
-it is worth `digit * 100`. Every other digit on the board costs
-`WRONG_DIGIT` to touch. That inverts the old game: four of the five
-pieces on the board are hazards rather than prizes, and the piece we
-actually want is frequently not on the board at all, in which case there
-is nothing to eat and the right move is to hold position and territory
-until it spawns.
+after the last digit *correctly* eaten, counting 1..9 and wrapping 9 back
+to 1 -- and it is worth `digit * 100`. Every other digit on the board
+costs `WRONG_DIGIT` to touch and does not move the cycle: a wrong bite
+buys nothing at all, it is simply a fine.
+
+That inverts the old game twice over. Four of the five pieces on the
+board are hazards rather than prizes; and the piece we want is frequently
+not on the board, in which case there is no way to make progress and the
+right move is to hold position and territory until one turns up. It turns
+up because *somebody* eats -- a piece is replaced the moment it is taken,
+by either snake -- so the board only moves when the cycle does.
 
 The wanted digit is a property of the *game*, not of the board, so it has
 to be carried across turns -- the first thing in this bot that does. Two
@@ -25,10 +29,10 @@ state, so the assumption is safe either way.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from game.board import Board
-from game.snake import own_snake
 
 if TYPE_CHECKING:  # `game.state` imports this module, so only for typing
     from game.state import TurnState
@@ -37,15 +41,8 @@ DIGITS = 9
 FIRST_WANTED = 1
 
 CORRECT_DIGIT_POINTS = 100  # times the digit itself
+TURN_POINTS = 1  # what an ordinary, non-eating move pays
 WRONG_DIGIT = -500
-
-# What the sequence does when a *wrong* digit is eaten is not confirmed
-# yet, and it is the one rule here that is guessed rather than known.
-# `True` means the cycle follows whatever was last eaten, right or wrong;
-# `False` means a wrong bite is punished but leaves the target where it
-# was. Only this constant and the branch in `after_eating` depend on it --
-# the bot's play does not, because it never intends to eat a wrong digit.
-WRONG_BITE_ADVANCES = True
 
 
 def following(digit: int) -> int:
@@ -68,10 +65,14 @@ def score_for(digit: int, wanted: int) -> int:
 
 
 def after_eating(digit: int, wanted: int) -> int:
-    """The digit wanted once `digit` has been eaten."""
-    if digit == wanted or WRONG_BITE_ADVANCES:
-        return following(digit)
-    return wanted
+    """The digit wanted once `digit` has been eaten.
+
+    Only the right digit moves the cycle on. A wrong one costs 500 and
+    leaves the target exactly where it was -- so there is no buying your
+    way forward, and the only route through the cycle is to find each
+    digit in turn.
+    """
+    return following(wanted) if digit == wanted else wanted
 
 
 # Field names the server might use to state the wanted digit outright. It
@@ -106,37 +107,82 @@ def _as_int(value: object) -> int | None:
     return None
 
 
-class SequenceTracker:
-    """Follows the wanted digit across the turns of each game.
+@dataclass(frozen=True)
+class Progress:
+    """Where both snakes are in their cycles, and what the last turn ate."""
 
-    Only our own side is tracked. The opponent is on a cycle of their own
-    and we could infer it the same way -- their score jumps by
-    `digit * 100`, or by `WRONG_DIGIT`, exactly when they eat -- but
-    nothing uses it yet, so it isn't collected.
+    mine: int = FIRST_WANTED
+    theirs: int = FIRST_WANTED
+
+
+@dataclass(frozen=True)
+class _Turn:
+    """What the previous turn scored, so this one can tell what the two
+    moves in between ate."""
+
+    my_score: int
+    their_score: int
+    progress: Progress
+
+
+class SequenceTracker:
+    """Follows both cycles across the turns of each game.
+
+    Ours is the one that decides what we may eat; theirs is worth just as
+    much, because a digit only they want is one we can take off the board
+    to strand them, and a digit we both want is the one-in-nine case where
+    the race for it is real.
+
+    Both are knowable exactly rather than guessed, and the score alone
+    says it. The two snakes start on the same digit; a side's score moves
+    by `digit * 100` when it takes the piece it wanted and by
+    `WRONG_DIGIT` when it takes any other. Since only the right bite moves
+    the cycle, a jump upward means that side ate the digit it wanted --
+    which we already knew -- and anything else means the cycle stands
+    still. What was actually swallowed never has to be identified, so no
+    board is kept here at all.
     """
 
     def __init__(self) -> None:
-        self._wanted: dict[str, int] = {}
-        self._boards: dict[str, Board] = {}
+        self._turns: dict[str, _Turn] = {}
 
-    def wanted_for(self, state: TurnState) -> int:
-        """The digit `state` must eat next. Remembers the board too, so the
-        next turn can tell what this one ate."""
-        wanted = state.wanted if state.wanted_declared else self._inferred(state)
-        self._wanted[state.game_id] = wanted
-        self._boards[state.game_id] = state.board
-        return wanted
+    def follow(self, state: TurnState) -> Progress:
+        """Where both cycles stand this turn, remembering what is needed
+        to work out the next one."""
+        progress = self._advanced(state)
+        if state.wanted_declared:
+            progress = Progress(mine=state.wanted, theirs=progress.theirs)
+        self._turns[state.game_id] = _Turn(
+            my_score=_my_score(state),
+            their_score=_their_score(state),
+            progress=progress,
+        )
+        return progress
 
     def forget(self, game_id: str) -> None:
         """Drop a finished game, so a long session doesn't accumulate."""
-        self._wanted.pop(game_id, None)
-        self._boards.pop(game_id, None)
+        self._turns.pop(game_id, None)
 
-    def _inferred(self, state: TurnState) -> int:
-        previous = self._boards.get(state.game_id)
-        wanted = self._wanted.get(state.game_id, FIRST_WANTED)
-        me = own_snake(state.board, state.side)
-        if previous is None or me is None:
-            return wanted
-        eaten = previous.food_digits().get(me.head)
-        return after_eating(eaten, wanted) if eaten is not None else wanted
+    def _advanced(self, state: TurnState) -> Progress:
+        last = self._turns.get(state.game_id)
+        if last is None:
+            return Progress()
+        return Progress(
+            mine=_after_move(last.progress.mine, _my_score(state) - last.my_score),
+            theirs=_after_move(last.progress.theirs, _their_score(state) - last.their_score),
+        )
+
+
+def _after_move(wanted: int, gained: int) -> int:
+    """The digit a side wants, given what its last move scored. Only a
+    bite worth more than an ordinary turn was the right digit, and only
+    the right digit moves the cycle."""
+    return following(wanted) if gained > TURN_POINTS else wanted
+
+
+def _my_score(state: TurnState) -> int:
+    return state.score_1 if state.side == "A" else state.score_2
+
+
+def _their_score(state: TurnState) -> int:
+    return state.score_2 if state.side == "A" else state.score_1

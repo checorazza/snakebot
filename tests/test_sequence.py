@@ -1,7 +1,6 @@
 """The numbered-food rule: which digit may be eaten, what it pays, and
 how the bot knows where in the cycle a game is."""
 import unittest
-from unittest import mock
 
 from game.board import Board
 from game.sequence import (
@@ -17,10 +16,10 @@ from game.sequence import (
 from game.state import TurnState
 
 
-def _state(board: str, side: str = "A", game_id: str = "g", **extra) -> TurnState:
+def _state(board: str, side: str = "A", game_id: str = "g", score_1=0, score_2=0, **extra):
     data = {
         "game_id": game_id, "turn_token": "t", "board": board, "side": side,
-        "score_1": 0, "score_2": 0, "remaining_moves": 300,
+        "score_1": score_1, "score_2": score_2, "remaining_moves": 300,
     }
     data.update(extra)
     return TurnState.from_event_data(data)
@@ -56,14 +55,11 @@ class AfterEatingTest(unittest.TestCase):
     def test_taking_the_wanted_nine_wraps(self):
         self.assertEqual(after_eating(9, wanted=9), 1)
 
-    def test_a_wrong_bite_carries_the_cycle_with_it_by_default(self):
-        # Unconfirmed -- see WRONG_BITE_ADVANCES in game/sequence.py.
-        self.assertEqual(after_eating(6, wanted=2), 7)
-
-    def test_the_other_reading_leaves_the_target_where_it_was(self):
-        with mock.patch("game.sequence.WRONG_BITE_ADVANCES", False):
-            self.assertEqual(after_eating(6, wanted=2), 2)
-            self.assertEqual(after_eating(2, wanted=2), 3)  # a right bite still advances
+    def test_a_wrong_bite_leaves_the_target_exactly_where_it_was(self):
+        # There is no buying your way forward: a wrong digit is a fine,
+        # not a move through the cycle.
+        self.assertEqual(after_eating(6, wanted=2), 2)
+        self.assertEqual(after_eating(1, wanted=2), 2)
 
 
 class EdibleTest(unittest.TestCase):
@@ -115,47 +111,103 @@ class TurnStateWantedTest(unittest.TestCase):
 
 
 class SequenceTrackerTest(unittest.TestCase):
-    def test_the_first_turn_of_a_game_wants_the_first_digit(self):
-        self.assertEqual(SequenceTracker().wanted_for(_state("|A  2 |")), FIRST_WANTED)
+    """Both cycles are read off the score jumps rather than the board: the
+    piece eaten is replaced the same turn, and the replacement can land on
+    the cell just cleared."""
+
+    def test_both_snakes_start_on_the_first_digit(self):
+        progress = SequenceTracker().follow(_state("|A  2 B|"))
+
+        self.assertEqual((progress.mine, progress.theirs), (FIRST_WANTED, FIRST_WANTED))
 
     def test_a_stated_digit_is_taken_over_anything_inferred(self):
+        progress = SequenceTracker().follow(_state("|A  2 B|", next_digit=8))
+
+        self.assertEqual(progress.mine, 8)
+
+    def test_our_correct_bite_advances_our_cycle_alone(self):
         tracker = SequenceTracker()
+        tracker.follow(_state("|A1   B|"))
 
-        self.assertEqual(tracker.wanted_for(_state("|A  2 |", next_digit=8)), 8)
+        # We took the 1: +100 to us, an ordinary +1 to them.
+        progress = tracker.follow(_state("|aA   B|", score_1=100, score_2=1))
 
-    def test_eating_the_wanted_digit_advances_the_cycle(self):
+        self.assertEqual(progress.mine, 2)
+        self.assertEqual(progress.theirs, 1)
+
+    def test_their_correct_bite_advances_theirs_alone(self):
         tracker = SequenceTracker()
-        tracker.wanted_for(_state("|A1   |"))          # the 1 is one step right
+        tracker.follow(_state("|A   1B|"))
 
-        # ...we take it, so next turn our head is standing where it was.
-        self.assertEqual(tracker.wanted_for(_state("|aA   |")), 2)
+        progress = tracker.follow(_state("|A   Bb|", score_1=1, score_2=100))
 
-    def test_a_move_that_eats_nothing_leaves_the_cycle_alone(self):
+        self.assertEqual(progress.mine, 1)
+        self.assertEqual(progress.theirs, 2)
+
+    def test_a_wrong_bite_costs_us_but_does_not_move_the_cycle(self):
         tracker = SequenceTracker()
-        tracker.wanted_for(_state("|A  1 |"))
+        tracker.follow(_state("|A7   B|"))
 
-        self.assertEqual(tracker.wanted_for(_state("|aA 1 |")), 1)
+        # -500 says we bit something we didn't want; the target stands.
+        progress = tracker.follow(_state("|aA   B|", score_1=-500, score_2=1))
 
-    def test_each_game_keeps_its_own_place_in_the_cycle(self):
+        self.assertEqual(progress.mine, FIRST_WANTED)
+
+    def test_what_a_wrong_bite_swallowed_never_has_to_be_identified(self):
+        # No board is consulted at all, which matters because a board can
+        # lie here: the piece taken is replaced the same turn.
         tracker = SequenceTracker()
-        tracker.wanted_for(_state("|A1   |", game_id="one"))
-        tracker.wanted_for(_state("|A    |", game_id="two"))
+        tracker.follow(_state("|A    B|"))
 
-        self.assertEqual(tracker.wanted_for(_state("|aA   |", game_id="one")), 2)
-        self.assertEqual(tracker.wanted_for(_state("|aA   |", game_id="two")), 1)
+        progress = tracker.follow(_state("|aA   B|", score_1=-500, score_2=1))
+
+        self.assertEqual(progress.mine, FIRST_WANTED)
+
+    def test_an_ordinary_move_leaves_both_cycles_alone(self):
+        tracker = SequenceTracker()
+        tracker.follow(_state("|A  1 B|"))
+
+        progress = tracker.follow(_state("|aA 1 B|", score_1=1, score_2=1))
+
+        self.assertEqual((progress.mine, progress.theirs), (1, 1))
+
+    def test_both_cycles_can_move_on_the_same_pair_of_moves(self):
+        tracker = SequenceTracker()
+        tracker.follow(_state("|A1  1B|"))
+
+        progress = tracker.follow(_state("|aA  Bb|", score_1=100, score_2=100))
+
+        self.assertEqual((progress.mine, progress.theirs), (2, 2))
+
+    def test_each_game_keeps_its_own_place(self):
+        tracker = SequenceTracker()
+        tracker.follow(_state("|A1   B|", game_id="one"))
+        tracker.follow(_state("|A    B|", game_id="two"))
+
+        first = tracker.follow(_state("|aA   B|", game_id="one", score_1=100, score_2=1))
+        second = tracker.follow(_state("|aA   B|", game_id="two", score_1=1, score_2=1))
+
+        self.assertEqual(first.mine, 2)
+        self.assertEqual(second.mine, 1)
 
     def test_a_forgotten_game_starts_over_rather_than_leaking(self):
         tracker = SequenceTracker()
-        tracker.wanted_for(_state("|A1   |"))
+        tracker.follow(_state("|A1   B|"))
         tracker.forget("g")
 
-        self.assertEqual(tracker.wanted_for(_state("|aA   |")), FIRST_WANTED)
+        progress = tracker.follow(_state("|aA   B|", score_1=100, score_2=1))
 
-    def test_a_board_with_no_snake_of_ours_holds_the_cycle_still(self):
+        self.assertEqual(progress.mine, FIRST_WANTED)
+
+    def test_reading_from_side_b_keeps_the_two_scores_the_right_way_round(self):
         tracker = SequenceTracker()
-        tracker.wanted_for(_state("|A1   |"))
+        tracker.follow(_state("|A   1B|", side="B"))
 
-        self.assertEqual(tracker.wanted_for(_state("|     |")), FIRST_WANTED)
+        # We are B, so score_2 is ours: we ate, they didn't.
+        progress = tracker.follow(_state("|A   Bb|", side="B", score_1=1, score_2=100))
+
+        self.assertEqual(progress.mine, 2)
+        self.assertEqual(progress.theirs, 1)
 
 
 if __name__ == "__main__":
