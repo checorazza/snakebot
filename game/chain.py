@@ -1,27 +1,26 @@
 """Planning a run of bites.
 
-A wrong bite costs 500 but still advances the cycle -- whatever we
-swallow, right or wrong, the next digit we are allowed to eat is that one
-plus one. That single fact is what makes the numbered game playable at
-all, because food only respawns when something is eaten: if the digit we
-want is not on the board and we refuse to eat anything else, nothing
-changes and nothing ever will. Measured on the arena, a bot that declines
-every wrong bite finds the digit it wants on 4.5% of turns and spends the
-other 95.5% deadlocked, eating 0.6 pieces a game.
+Only the digit we are allowed to eat moves the cycle on. A wrong one is a
+500-point fine that changes nothing, so there is no buying your way into
+the cycle -- a run has to *start* on the digit we already want, and every
+link after it is a correct bite: `wanted`, then `wanted + 1`, then
+`wanted + 2`, while the board happens to hold them.
 
-So the board is a small planning problem. Pay 500 once to enter the cycle
-at a digit that *is* present, and then every consecutive digit after it is
-free money: eat an 8 when we wanted a 2 (-500), and the 9 beside it is now
-the digit we want (+900). Chains of three or four links are better still,
-and the entry fee is paid only on the first.
+That makes runs rarer and much more valuable than a single bite. Five of
+the nine digits are out at any time, so the piece we need is missing well
+over a third of the time, and when it is missing there is nothing to do
+but hold ground: the board only changes when a piece is taken, by either
+snake, and we cannot take one to make that happen. Paying 500 to clear a
+piece and hope its replacement is the digit we want is a losing trade at
+any digit -- a one-in-nine shot at 900 for a certain 500 -- so nothing
+here proposes it. Wrong bites remain worth taking for one reason only,
+and it is not planned here: they deny the *opponent* a piece, which
+`game.search`'s food term prices directly.
 
-A chain is therefore a run of cells whose digits ascend by exactly one,
-and its worth is what the bites pay, each discounted by how far off it is
--- `decay ** steps`, the same shape the single-target term used. Distance
-to the first link is the real path (the caller's BFS); between links it is
-Manhattan, which is what the old two-hop target selection used and is
-close enough for ranking. Nothing is forced to eat, so a chain that would
-lose points is simply not taken, and `best_chain` never returns one.
+A chain's worth is what its bites pay, each discounted by how far off it
+is -- `decay ** steps`. Distance to the first link is the real path (the
+caller's BFS); between links it is Manhattan, which is what the old
+two-hop target selection used and is close enough for ranking.
 """
 from __future__ import annotations
 
@@ -41,7 +40,28 @@ MAX_LINKS = 5
 # eating collapses to 0.14 bites a game. Swept against `GreedyStrategy`
 # over 200 games apiece -- 0.975: 75.2%, 0.98: 79.0%, 0.985: 81.5%,
 # 0.99: 80.5%, 0.995: 76.5%, 0.998: 66.0%.
-DEFAULT_DECAY = 0.985
+# Swept under the confirmed rules against `GreedyStrategy`, 300 games
+# apiece: 0.90 scores 49.8%, 0.95 50.7%, 0.985 47.0%, 0.995 44.7%. The
+# win rates are inside the noise of each other but the bite counts are
+# not -- 0.65 a game at 0.90 and 0.95, against 0.39 at 0.995 -- because a
+# gentle discount flattens the term and leaves nothing pulling the snake
+# towards a run. The old 0.985 was tuned when a run could be bought into
+# and had to reach much further to be worth it.
+DEFAULT_DECAY = 0.95
+
+# A tempting idea that does not work, recorded so it isn't tried twice.
+# A 1 pays 100, against a territory term worth up to 55 and a space term
+# worth up to 100, so the bot declines cheap digits -- and yet eating the
+# 1 is the only route to the 9. Paying a bonus for advancing the cycle
+# looks like the fix and is worse at every size: 200 and 400 both drop
+# eating from 0.65 bites a game to 0.22, and the score with it.
+#
+# The reason is the one `game.search`'s FOOD_WEIGHT comment gives. This
+# term is what *approaching* a run is worth, and `ThreePlySearch._advanced`
+# pays what taking one is actually worth. Inflate one and not the other
+# and the bot plays the gap: it sits beside food, collecting the promise
+# rather than the points. Any option value for cycle position has to be
+# credited in both places or in neither.
 
 
 @dataclass(frozen=True)
@@ -64,21 +84,21 @@ def best_chain(
     reach: dict[Cell, int],
     decay: float | None = None,
 ) -> Chain | None:
-    """The most valuable run of bites we could start, or None if every
-    one of them would cost more than it pays."""
+    """The most valuable run of bites we could take, or None when the
+    digit we want isn't on the board -- which is the usual case."""
     runs = _runs(digits, wanted, reach, DEFAULT_DECAY if decay is None else decay)
-    worthwhile = [run for run in runs if run.value > 0]
-    return max(worthwhile, key=lambda run: run.value, default=None)
+    return max(runs, key=lambda run: run.value, default=None)
 
 
 def _runs(
     digits: dict[Cell, int], wanted: int, reach: dict[Cell, int], decay: float
 ) -> list[Chain]:
-    """One candidate run per piece we could reach and start on."""
+    """One candidate run per copy of the wanted digit we could reach. A
+    run can only open on that digit; nothing else advances the cycle."""
     return [
         _chain_from(cell, digits, wanted, reach, decay)
-        for cell in digits
-        if cell in reach
+        for cell, digit in digits.items()
+        if digit == wanted and cell in reach
     ]
 
 
@@ -89,14 +109,14 @@ def _chain_from(
     reach: dict[Cell, int],
     decay: float,
 ) -> Chain:
-    """The run beginning by eating whatever is on `start` -- which may
-    cost 500 -- and following the cycle up through the board.
+    """The run beginning by eating the wanted digit on `start` and
+    following the cycle up through the board.
 
     Every link has to be somewhere we could actually get to, not just the
     first: a piece walled off behind our own body is no use as the second
     bite of a plan either.
     """
-    digit = digits[start]
+    digit = wanted
     distance = reach[start]
     value = score_for(digit, wanted) * decay ** distance
     cells, used, cell = [start], {start}, start

@@ -1,7 +1,7 @@
 """Planning a run of bites -- see game/chain.py.
 
-A wrong bite costs 500 and still advances the cycle, so paying it once to
-reach a digit the board actually holds is the ordinary way to score.
+Only the right digit moves the cycle, so a run has to open on the digit
+we already want; every link after it is a correct bite.
 """
 import unittest
 
@@ -22,17 +22,22 @@ class BestChainTest(unittest.TestCase):
         self.assertEqual(chain.cells, ((0, 3),))
         self.assertGreater(chain.value, 0)
 
-    def test_paying_five_hundred_is_worth_it_to_reach_a_nine(self):
-        # We want a 2. Eating the 8 costs 500 and makes the 9 ours.
+    def test_a_run_opens_on_the_digit_we_want_and_climbs_from_there(self):
         digits = {(0, 1): 8, (0, 2): 9}
 
-        chain = best_chain(digits, wanted=2, reach=_reach((0, 1), (0, 2)))
+        chain = best_chain(digits, wanted=8, reach=_reach((0, 1), (0, 2)))
 
         self.assertEqual(chain.cells, ((0, 1), (0, 2)))
         self.assertGreater(chain.value, 0)
 
-    def test_a_bite_that_leads_nowhere_is_declined(self):
-        # A lone 7 with no 8 anywhere: 500 points for nothing.
+    def test_there_is_no_buying_your_way_into_a_run(self):
+        # An 8 and a 9 sitting together are worth nothing while we want a
+        # 2: taking the 8 is a 500-point fine that moves nothing.
+        digits = {(0, 1): 8, (0, 2): 9}
+
+        self.assertIsNone(best_chain(digits, wanted=2, reach=_reach((0, 1), (0, 2))))
+
+    def test_a_digit_that_is_not_ours_is_never_a_run(self):
         digits = {(0, 4): 7}
 
         self.assertIsNone(best_chain(digits, wanted=1, reach=_reach((0, 4))))
@@ -61,20 +66,19 @@ class BestChainTest(unittest.TestCase):
 
         self.assertEqual(chain.cells, ((0, 1), (0, 2)))
 
-    def test_a_free_run_beats_the_same_run_with_an_entry_fee(self):
-        board, reach = {(0, 1): 8, (0, 2): 9}, _reach((0, 1), (0, 2))
-        free = best_chain(board, wanted=8, reach=reach)
-        paid = best_chain(board, wanted=1, reach=reach)
+    def test_a_longer_run_is_worth_more_than_a_shorter_one(self):
+        reach = _reach((0, 1), (0, 2), (0, 3))
+        short = best_chain({(0, 1): 4, (0, 2): 5}, wanted=4, reach=reach)
+        long_ = best_chain({(0, 1): 4, (0, 2): 5, (0, 3): 6}, wanted=4, reach=reach)
 
-        self.assertGreater(free.value, paid.value)
-        self.assertGreater(paid.value, 0)  # still worth the 500
+        self.assertGreater(long_.value, short.value)
 
-    def test_an_entry_fee_that_only_buys_its_money_back_is_declined(self):
-        # Pay 500 for a 5: the 500 goes out now and comes back later, and
-        # later is worth less, so it is not a plan.
-        chain = best_chain({(0, 1): 4, (0, 2): 5}, wanted=9, reach=_reach((0, 1), (0, 2)))
+    def test_a_run_is_never_worth_less_than_nothing(self):
+        # Every bite in a run is the digit it wanted, so a run only ever
+        # pays -- there is no fine anywhere in it.
+        chain = best_chain({(0, 1): 1}, wanted=1, reach=_reach((0, 1)))
 
-        self.assertIsNone(chain)
+        self.assertGreater(chain.value, 0)
 
     def test_a_nearer_run_beats_an_identical_far_one(self):
         near = best_chain({(0, 1): 1}, wanted=1, reach=_reach((0, 1)))
