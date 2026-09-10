@@ -131,10 +131,17 @@ class BestMoveTest(unittest.TestCase):
 
 class FoodValueTest(unittest.TestCase):
     """Only the digit we are allowed to eat is worth anything; the rest of
-    the board's food is a hazard, not a prize -- see game/search.py."""
+    the board's food is a hazard, not a prize. The term nets our best run
+    against theirs -- see game/search.py."""
 
-    def _position(self, rows: list[str], wanted: int = 1) -> Position:
-        return Position.from_context(_context(rows), wanted)
+    def _position(self, rows: list[str], wanted: int = 1, theirs: int | None = None) -> Position:
+        # The term nets our run against theirs, so a test about our own
+        # side alone drops the opponent rather than picking a digit for
+        # them and hoping it doesn't appear on the board.
+        position = Position.from_context(_context(rows), wanted)
+        if theirs is None:
+            return position.replacing(theirs=None)
+        return position.replacing(theirs_wanted=theirs)
 
     def test_nearer_food_is_worth_more_than_farther_food(self):
         near = self._position(["|A1   B|"])
@@ -142,23 +149,28 @@ class FoodValueTest(unittest.TestCase):
 
         self.assertGreater(_value_of(near), _value_of(far))
 
-    def test_a_run_of_digits_is_worth_paying_to_get_into(self):
-        # None of these is the 6 we want, but eating the 8 (-500) makes
-        # the 9 beside it the digit we want (+900). See game/chain.py.
+    def test_a_run_that_opens_on_our_digit_is_worth_more_than_one_bite(self):
+        # The 8 is ours and the 9 follows it -- see game/chain.py.
+        one = self._position(["|A8    B|"], wanted=8)
+        run = self._position(["|A89   B|"], wanted=8)
+
+        self.assertGreater(_value_of(run), _value_of(one))
+
+    def test_a_board_holding_none_of_our_digit_is_worth_nothing(self):
+        # There is no buying in: a run we cannot open is not a run, and
+        # the four pieces we may not eat are worth nothing to approach.
         position = self._position(["|A89   B|"], wanted=6)
 
-        self.assertGreater(_value_of(position), 0.0)
+        self.assertEqual(_value_of(position), 0.0)
 
-    def test_a_lone_digit_we_cannot_use_is_worth_nothing(self):
-        # A 7 with no 8 behind it is 500 points for nothing, so it is
-        # declined rather than scored as a bad board.
+    def test_a_lone_digit_we_may_not_eat_is_worth_nothing(self):
         position = self._position(["|A    7 B|"], wanted=1)
 
         self.assertEqual(_value_of(position), 0.0)
 
-    def test_a_longer_run_beats_a_shorter_one_at_the_same_entry_price(self):
-        short = self._position(["|A45   B|"], wanted=9)
-        long_ = self._position(["|A456  B|"], wanted=9)
+    def test_a_longer_run_beats_a_shorter_one(self):
+        short = self._position(["|A45   B|"], wanted=4)
+        long_ = self._position(["|A456  B|"], wanted=4)
 
         self.assertGreater(_value_of(long_), _value_of(short))
 
@@ -169,13 +181,27 @@ class FoodValueTest(unittest.TestCase):
         self.assertGreater(_value_of(near), 0.0)
         self.assertGreater(_value_of(near), _value_of(far))
 
-    def test_a_digit_the_opponent_is_nearer_to_still_counts(self):
-        # They are on a cycle of their own, so a piece we want is one they
-        # have no reason to take -- conceding it would give up food nobody
-        # is contesting.
-        position = self._position(["|A    1B|"])
+    def test_a_digit_they_are_nearer_to_but_do_not_want_still_counts(self):
+        # They are on a cycle of their own, so a piece we want is usually
+        # one they have no reason to take -- conceding it would give up
+        # food nobody is contesting.
+        position = self._position(["|A    1B|"], wanted=1, theirs=4)
 
         self.assertGreater(_value_of(position), 0.0)
+
+    def test_a_digit_they_are_nearer_to_and_do_want_nets_against_us(self):
+        # The one-in-nine case where the race is real: they are a step
+        # from it and we are five, so the board favours them.
+        position = self._position(["|A    1B|"], wanted=1, theirs=1)
+
+        self.assertLess(_value_of(position), 0.0)
+
+    def test_taking_a_digit_only_they_want_is_worth_more_than_leaving_it(self):
+        # Denial: the 6 is nothing to us and everything to them.
+        left = self._position(["|A  6 B|"], wanted=2, theirs=6)
+        taken = left.replacing(food=left.without((0, 3)))
+
+        self.assertGreater(_value_of(taken), _value_of(left))
 
     def test_a_board_with_no_food_is_worth_nothing_rather_than_raising(self):
         position = self._position(["|A     B|"])

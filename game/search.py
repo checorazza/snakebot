@@ -45,7 +45,7 @@ so 0.15 stays for want of a reason to change it.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from game.bodies import Body, order_body
 from game.chain import DEFAULT_DECAY, best_chain
@@ -111,6 +111,7 @@ class Position:
     theirs: Body | None
     food: tuple[tuple[Cell, int], ...]  # (cell, digit), frozen so Position stays hashable
     wanted: int = FIRST_WANTED
+    theirs_wanted: int = FIRST_WANTED
 
     @property
     def blocked(self) -> frozenset[Cell]:
@@ -125,15 +126,20 @@ class Position:
         return tuple((pos, digit) for pos, digit in self.food if pos != cell)
 
     @classmethod
-    def from_context(cls, context: SafetyContext, wanted: int = FIRST_WANTED) -> "Position":
+    def from_context(cls, context: SafetyContext, wanted: int | None = None) -> "Position":
         opponent = context.opponent
         return cls(
             board=context.board,
             mine=order_body(context.me.head, context.me.occupied),
             theirs=order_body(opponent.head, opponent.occupied) if opponent else None,
             food=tuple(sorted(context.board.food_digits().items())),
-            wanted=wanted,
+            wanted=context.wanted if wanted is None else wanted,
+            theirs_wanted=context.their_wanted,
         )
+
+    def replacing(self, **changes) -> "Position":
+        """A copy with some fields swapped -- the bookkeeping every ply does."""
+        return replace(self, **changes)
 
 
 def _stepped(
@@ -206,12 +212,11 @@ class ThreePlySearch:
         """
         mine, eaten = _stepped(position.mine, direction, position.digits)
         if eaten is None:
-            return 0.0, Position(
-                position.board, mine, position.theirs, position.food, position.wanted
-            )
-        return float(score_for(eaten, position.wanted)), Position(
-            position.board, mine, position.theirs,
-            position.without(mine.head), after_eating(eaten, position.wanted),
+            return 0.0, position.replacing(mine=mine)
+        return float(score_for(eaten, position.wanted)), position.replacing(
+            mine=mine,
+            food=position.without(mine.head),
+            wanted=after_eating(eaten, position.wanted),
         )
 
     def _reply_value(self, position: Position) -> float:
@@ -227,20 +232,34 @@ class ThreePlySearch:
     def _after_reply(self, position: Position, direction: Direction) -> float | None:
         """`None` for a reply that kills the opponent -- they won't play it.
 
-        What their bite is worth to *them* is unknowable from here: they
-        are on a cycle of their own and we don't track it, so a digit that
-        pays us 700 might cost them 500. It is scored at nothing rather
-        than guessed. What does matter, and is modelled, is that the piece
-        is gone afterwards -- if it was the one we wanted, our own food
-        term drops to zero on its own.
+Their bite is charged against us at what it pays *them*, which is
+        knowable: both snakes start on the same digit and a side's score
+        jump says exactly what it just ate, so `game.sequence` follows
+        their cycle as precisely as ours.
+
+        This is the half of opponent-cycle knowledge that does *not* show
+        up in the arena -- over 600 games it scored 52.0% against a bot
+        blind to their cycle, where blind-on-blind scores 52.3%. It is
+        kept anyway, because without it the search is indifferent to the
+        opponent scoring: when they take a piece we were both after, our
+        run and theirs both fall to nothing and the position reads as
+        fine, though they have just banked the points. Six hundred noisy
+        games saying "no difference" is not evidence that being wrong
+        about that is free. `_food_value`'s denial term is the half that
+        does measure -- see there.
         """
         theirs, eaten = _stepped(position.theirs, direction, position.digits)
         blocked = frozenset(position.mine) | frozenset(theirs.cells[1:])
         if _dies(position.board, theirs.head, blocked):
             return None
-        food = position.food if eaten is None else position.without(theirs.head)
-        answered = Position(position.board, position.mine, theirs, food, position.wanted)
-        return self._our_best(answered)
+        if eaten is None:
+            return self._our_best(position.replacing(theirs=theirs))
+        answered = position.replacing(
+            theirs=theirs,
+            food=position.without(theirs.head),
+            theirs_wanted=after_eating(eaten, position.theirs_wanted),
+        )
+        return self._our_best(answered) - float(score_for(eaten, position.theirs_wanted))
 
     def _our_best(self, position: Position) -> float:
         """The third ply: the best we can do once they have answered.
@@ -288,25 +307,43 @@ def _doomed(space: int, length: int) -> float:
 
 
 def _food_value(position: Position, reach: dict[Cell, int], decay: float) -> float:
-    """What the board's food is worth from here: the best run of bites we
-    could start, discounted by how far off each one is (`game.chain`).
+    """What the board's food is worth from here, ours minus theirs.
 
-    This was the distance to the single digit we were allowed to eat,
-    which is right but nearly always zero -- that digit is on the board
-    about 4.5% of the time, because food only respawns when something is
-    eaten and a bot that eats nothing never changes the board. Valuing the
-    whole run instead is what lets the search see that a 500-point bite it
-    doesn't want is the entry fee for the three that follow.
+    Our own side is the best run of bites we could start (`game.chain`),
+    discounted by how far off each one is -- what lets the search see that
+    a 500-point bite it doesn't want is the entry fee for the three that
+    follow.
 
-    Never negative: eating is a choice, so a run that would lose points is
-    simply declined and the board is worth nothing rather than something
-    bad. There is no race against the opponent for any of it, either --
-    they are on a cycle of their own, so the digit we need is one they
-    have about a one-in-nine reason to want.
+    Theirs is subtracted because it is a real cost to us and, unlike the
+    old unnumbered game, we can price it exactly. Both snakes begin on the
+    same digit and a side's score jump says what it just ate, so
+    `game.sequence` follows their cycle as surely as ours. Netting the two
+    is what makes the bot *deny*: a piece only they want is worth taking
+    off the board even at 500 to us, because it costs them the digit and
+    strands their cycle until they pay to re-enter. No special case is
+    needed for it -- a move that shortens their best run raises this term
+    by exactly what the run was worth to them.
+
+    Neither side is ever negative on its own: eating is a choice, so a run
+    that would lose points is declined rather than scored as a bad board.
     """
     if not position.food:
         return 0.0
-    chain = best_chain(position.digits, position.wanted, reach, decay)
+    ours = _run_value(position, position.wanted, position.mine.head, reach, decay)
+    return ours - _their_run_value(position, decay)
+
+
+def _their_run_value(position: Position, decay: float) -> float:
+    if position.theirs is None:
+        return 0.0
+    theirs = position.board.distances_from(position.theirs.head, position.blocked)
+    return _run_value(position, position.theirs_wanted, position.theirs.head, theirs, decay)
+
+
+def _run_value(
+    position: Position, wanted: int, head: Cell, reach: dict[Cell, int], decay: float
+) -> float:
+    chain = best_chain(position.digits, wanted, reach, decay)
     return chain.value if chain else 0.0
 
 
