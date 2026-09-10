@@ -87,7 +87,8 @@ class SnakeBot:
         state = TurnState.from_event_data(data)
         self._history.log_event(state.game_id, {"event": Event.YOUR_TURN, "data": data})
 
-        state.wanted = self._sequence.wanted_for(state)
+        progress = self._sequence.follow(state)
+        state.wanted, state.their_wanted = progress.mine, progress.theirs
         direction = self._strategy.choose_direction(state)
         move = {
             "game_id": state.game_id,
