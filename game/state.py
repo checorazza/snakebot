@@ -21,6 +21,10 @@ class TurnState:
     # `bot.snake_bot` fills the field in from what we have eaten so far.
     wanted: int = FIRST_WANTED
     wanted_declared: bool = False
+    # Where the opponent is in their own cycle. Knowable exactly from
+    # their score jumps (see `game.sequence.SequenceTracker`), and filled
+    # in by `bot.snake_bot` alongside `wanted`.
+    their_wanted: int = FIRST_WANTED
 
     @classmethod
     def from_event_data(cls, data: dict) -> "TurnState":
@@ -35,7 +39,19 @@ class TurnState:
             remaining_moves=data.get("remaining_moves", 0),
             wanted=declared if declared is not None else FIRST_WANTED,
             wanted_declared=declared is not None,
+            their_wanted=_declared_their_wanted(data),
         )
+
+
+def _declared_their_wanted(data: dict) -> int:
+    """The opponent's place in their own cycle, if the payload states it.
+
+    The live server isn't known to, and `game.sequence.SequenceTracker`
+    works it out from their score jumps instead; `training.arena` states
+    it because it knows.
+    """
+    digit = declared_wanted({"next_digit": data.get("their_next_digit")})
+    return digit if digit is not None else FIRST_WANTED
 
 
 def board_from_event_data(data: dict) -> Board:
