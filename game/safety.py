@@ -47,6 +47,7 @@ class SafetyContext:
     blocked: frozenset[tuple[int, int]]
     contested: frozenset[tuple[int, int]] = frozenset()
     wanted: int = FIRST_WANTED
+    their_wanted: int = FIRST_WANTED
 
     @property
     def safe_moves(self) -> list[Direction]:
@@ -113,6 +114,7 @@ class SafetyContext:
             blocked=blocked,
             contested=_contested_cells(board, opponent, blocked),
             wanted=state.wanted,
+            their_wanted=state.their_wanted,
         )
 
 
