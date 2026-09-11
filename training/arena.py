@@ -132,6 +132,7 @@ class SnakeGame:
                 "remaining_moves": self.remaining,
                 "board_size": self.board_size,
                 "next_digit": self.wanted[side],
+                "their_next_digit": self.wanted[_OTHER[side]],
             }
         )
 
