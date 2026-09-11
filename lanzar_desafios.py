@@ -25,7 +25,7 @@ TARGET_BOT_NAME = os.getenv("TARGET_BOT_NAME")
 GAME = "snake"
 
 # Cuántos challenges querés crear.
-NUM_CHALLENGES = 3
+NUM_CHALLENGES = 10
 # Rango de espera aleatoria entre cada challenge (en segundos).
 # Un delay variable (jitter) es más gentil con el servidor que uno fijo.
 MIN_DELAY = 1.3
