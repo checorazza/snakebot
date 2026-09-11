@@ -201,42 +201,38 @@ def _food_scores(
 ) -> tuple[bool, bool, float]:
     """(can_reach_food, food_race_winnable, food_opportunity_score).
 
-    Scored on the best *run* of bites available rather than on the nearest
-    piece (`game.chain`). Asking only about the digit we are allowed to
-    eat right now would hand the turn to the survival and territory tiers
-    on 95.5% of turns, because that digit is usually not on the board --
-    and those tiers have no idea food exists, so the bot would sit out the
-    game. A run that opens with a 500-point bite is still food; it is the
-    only kind there usually is.
+    Scored on the race for the whole window rather than on the edible
+    digit alone (`game.chain`): the board always holds the next five
+    digits, so there is food to play for whenever we can reach any of
+    them -- if the opponent will beat us to the edible one, the piece to
+    be first to is the one after it. `can_reach_food` is therefore false
+    only when every digit is walled off from us, and the turn goes to the
+    food tier on nearly every move of a game.
 
-    The race question is kept but means less than it did: the opponent is
-    on a cycle of their own, so a piece we want is one they have about a
-    one-in-nine reason to touch.
+    `food_race_winnable` says whether we'd reach the chain's target before
+    the opponent could; with the food threshold at zero it is reported
+    rather than acted on.
     """
     my_distances = board.distances_from(me.head, blocked)
-    chain = best_chain(board.food_digits(), wanted, my_distances)
+    their_distances = board.distances_from(opponent.head, blocked) if opponent else None
+    chain = best_chain(board.food_digits(), wanted, my_distances, their_reach=their_distances)
     if chain is None:
-        # Nothing on the board is worth eating at any price -- every run
-        # would cost more than it pays.
         return False, False, 0.0
 
-    winnable = _wins_the_race(board, opponent, blocked, chain.target, my_distances)
+    winnable = _wins_the_race(chain.target, my_distances, their_distances)
     score = _food_opportunity_score(board, my_distances[chain.target], winnable)
     return True, winnable, score
 
 
 def _wins_the_race(
-    board: Board,
-    opponent: Snake | None,
-    blocked: frozenset[tuple[int, int]],
     target: tuple[int, int],
     my_distances: dict[tuple[int, int], int],
+    their_distances: dict[tuple[int, int], int] | None,
 ) -> bool:
-    """Whether we'd reach the run's first bite before the opponent could."""
-    if opponent is None:
+    """Whether we'd reach `target` strictly before the opponent could."""
+    if their_distances is None:
         return True
-    theirs = board.distances_from(opponent.head, blocked)
-    return my_distances[target] < theirs.get(target, float("inf"))
+    return my_distances[target] < their_distances.get(target, float("inf"))
 
 
 def _food_opportunity_score(board: Board, nearest_distance: int, race_winnable: bool) -> float:
