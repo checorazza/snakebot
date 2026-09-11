@@ -10,8 +10,11 @@ from game.search import (
     Position,
     ThreePlySearch,
     _doomed,
+    _exits,
     _food_value,
     _stepped,
+    _their_reach,
+    _their_replies,
 )
 from game.state import TurnState
 
@@ -22,7 +25,7 @@ def _row(content: str, width: int = 15) -> str:
 
 def _value_of(position: Position, decay: float = 0.8) -> float:
     reach = position.board.distances_from(position.mine.head, position.blocked)
-    return _food_value(position, reach, decay)
+    return _food_value(position, reach, _their_reach(position, fenced=False), decay)
 
 
 def _context(rows: list[str], side: str = "A") -> SafetyContext:
@@ -93,6 +96,162 @@ class PositionTest(unittest.TestCase):
         self.assertEqual(position.mine.head, (0, 2))
         self.assertEqual(position.theirs.head, (2, 0))
 
+    def test_fines_are_the_digits_we_may_not_eat(self):
+        position = Position.from_context(_context([_row("A 1 7 B")]), 1)
+
+        self.assertEqual(position.fines, frozenset({(0, 4)}))  # the 7; the 1 is the prize
+
+
+class FencedTest(unittest.TestCase):
+    """A pocket whose only way out is across a digit we may not eat is a
+    pocket: we never step on one while any other move lives. Room beyond
+    the digit counts for what it costs to reach, the 500-point fine --
+    unless even that room is too small, which is plain death."""
+
+    def test_the_digits_stay_reachable_for_the_race_even_when_impassable(self):
+        # Walling them off outright cut the race down to its first digit.
+        # The 2 here is two steps away; the 3 is reached round it, not
+        # through it.
+        rows = [_row("A 2 3"), _row("")]
+        position = Position.from_context(_context(rows), 1).replacing(theirs=None)
+        reach = position.board.distances_from(position.mine.head, position.blocked, position.fines)
+
+        self.assertEqual(reach.get((0, 2)), 2)
+        self.assertEqual(reach.get((0, 4)), 6)
+
+    def _position(self, rows: list[str]) -> Position:
+        position = Position.from_context(_context(rows), 1)
+        return position.replacing(theirs=None)
+
+    def test_room_behind_a_wrong_digit_is_worth_the_fine_it_costs(self):
+        # Nine cells of snake in a two-cell pocket; the 7 is the only exit
+        # and there is plenty of board beyond it.
+        rows = ["|aaaa     |", "|A 7      |", "|aaaa     |"]
+        fenced = ThreePlySearch()._evaluate(self._position(rows))
+
+        self.assertLess(fenced, 0)
+        self.assertGreater(fenced, DEATH_SCORE)
+
+    def test_the_same_pocket_with_the_digit_removed_is_fine(self):
+        rows = ["|aaaa     |", "|A        |", "|aaaa     |"]
+
+        self.assertGreater(ThreePlySearch()._evaluate(self._position(rows)), 0)
+
+    def test_too_little_room_even_past_the_digit_is_death(self):
+        # Eleven cells of snake, five of room even after paying the fine.
+        rows = ["|aaaaa|", "|A 7  |", "|aaaaa|"]
+
+        self.assertLess(ThreePlySearch()._evaluate(self._position(rows)), DEATH_SCORE / 2)
+
+
+class ExitsTest(unittest.TestCase):
+    """A leaf is judged with the opponent to move, so a cell beside their
+    head is theirs for the asking. Two of the first three arena deaths of
+    the race-model bot were an edge run with the opponent one row inside,
+    head level with ours: every move forced until the wall, and nothing
+    in the flood fill to say so."""
+
+    def test_the_one_exit_they_can_take_first_is_death(self):
+        # We are B on the top edge heading left with A one row inside and
+        # a column behind: the way forward is ours, the way down is beside
+        # A's head. A corridor they can herd us along, not yet a death...
+        corridor = Position.from_context(_context(["|  Bbb  |", "|   Aaa |"], side="B"))
+        # ...whereas with A's head at (1, 1), beside our only exit, it is.
+        doomed = Position.from_context(_context(["|  Bbb  |", "| Aaa   |"], side="B"))
+
+        self.assertFalse(_exits(corridor).doomed)
+        self.assertTrue(_exits(corridor).cornered)
+        self.assertTrue(_exits(doomed).doomed)
+        self.assertEqual(ThreePlySearch()._evaluate(doomed), DEATH_SCORE)
+
+    def test_a_single_exit_the_opponent_is_nowhere_near_is_not_a_corridor(self):
+        # A directly below us blocks the way down but can't reach the way
+        # forward: one exit, uncontested. Charging for that shape sent the
+        # bot up an edge into a real shadow (arena seed 1024).
+        position = Position.from_context(_context(["|  Bbb  |", "|  Aaa  |"], side="B"))
+
+        exits = _exits(position)
+
+        self.assertEqual((exits.total, exits.uncontested), (1, 1))
+        self.assertFalse(exits.cornered)
+
+    def test_open_ground_is_neither(self):
+        position = Position.from_context(_context([_row(""), _row("  aA   B"), _row("")]))
+
+        exits = _exits(position)
+
+        self.assertEqual(exits.total, 3)  # everywhere but back along our body
+        self.assertFalse(exits.cornered)
+        self.assertFalse(exits.doomed)
+
+    def test_the_corridor_costs_what_the_weight_says(self):
+        corridor = Position.from_context(_context(["|  Bbb  |", "|   Aaa |", _row("", 7)], side="B"))
+
+        priced = ThreePlySearch(corridor_weight=40.0)._evaluate(corridor)
+        free = ThreePlySearch(corridor_weight=0.0)._evaluate(corridor)
+
+        self.assertAlmostEqual(free - priced, 40.0)
+
+    def test_with_no_opponent_every_exit_is_ours(self):
+        position = Position.from_context(_context(["|  Abb  |"])).replacing(theirs=None)
+
+        exits = _exits(position)
+
+        self.assertEqual(exits.total, exits.uncontested)
+
+
+class EdgeShadowRegressionTest(unittest.TestCase):
+    """Arena game 7 of the first 40 (seed 1007, 12x14): we were B on the
+    top row heading left with A directly below, and every move from
+    column 8 to column 0 was forced. The choice that mattered came
+    earlier, when stepping down off the edge was still open; this is the
+    shape of it, with the opponent a column behind and one row inside.
+    """
+
+    def _board(self) -> SafetyContext:
+        rows = [
+            _row("    Bbbbbb", 14),
+            _row("     Aaaaa", 14),
+            _row("", 14),
+            _row("", 14),
+            _row("      1", 14),
+            _row("", 14),
+        ]
+        return _context(rows, side="B")
+
+    def test_stepping_down_off_the_edge_beats_running_along_it(self):
+        self.assertEqual(ThreePlySearch().best_move(self._board()), Direction.DOWN)
+
+
+class CornerBesideADigitRegressionTest(unittest.TestCase):
+    """An arena death (seed 1000, 20x19): we were A, the 3 was edible and
+    far away, and the 4 sat in the top-right corner at (2, 18). Standing
+    at (0, 17) the bot stepped RIGHT into the corner to wait beside the 4,
+    the opponent closed (3, 18) beneath it, and the only move left was
+    the 4 itself -- a 500-point bite into a one-cell dead end. The flood
+    fill had counted the 4 as an exit the whole way in.
+    """
+
+    def _board(self) -> SafetyContext:
+        rows = [
+            _row("                 A", 19),
+            _row("         5       a", 19),
+            _row("               aaa4", 19),
+            _row("               B", 19),
+            _row("               b", 19),
+            _row("               b", 19),
+        ] + [_row("", 19) for _ in range(12)] + [
+            _row("      6", 19),
+            _row("         3     7", 19),
+        ]
+        return _context(rows, side="A")
+
+    def test_the_edible_digit_is_the_three(self):
+        self.assertEqual(self._board().wanted, 3)
+
+    def test_the_bot_does_not_step_into_the_corner_beside_the_four(self):
+        self.assertEqual(ThreePlySearch().best_move(self._board()), Direction.LEFT)
+
 
 class BestMoveTest(unittest.TestCase):
     def test_heads_for_food_when_nothing_is_at_stake(self):
@@ -131,17 +290,16 @@ class BestMoveTest(unittest.TestCase):
 
 class FoodValueTest(unittest.TestCase):
     """Only the digit we are allowed to eat is worth anything; the rest of
-    the board's food is a hazard, not a prize. The term nets our best run
-    against theirs -- see game/search.py."""
+    the board's food is a hazard, not a prize. The term values the bites
+    *we* are predicted to win in the race for the window and nothing else
+    -- see game/search.py for why netting the opponent's run off ours
+    stopped the bot eating."""
 
-    def _position(self, rows: list[str], wanted: int = 1, theirs: int | None = None) -> Position:
-        # The term nets our run against theirs, so a test about our own
-        # side alone drops the opponent rather than picking a digit for
-        # them and hoping it doesn't appear on the board.
+    def _position(self, rows: list[str], wanted: int = 1, contested: bool = False) -> Position:
+        # One shared cycle, so the opponent is racing us for the same
+        # digit. A test about our own side alone drops them entirely.
         position = Position.from_context(_context(rows), wanted)
-        if theirs is None:
-            return position.replacing(theirs=None)
-        return position.replacing(theirs_wanted=theirs)
+        return position if contested else position.replacing(theirs=None)
 
     def test_nearer_food_is_worth_more_than_farther_food(self):
         near = self._position(["|A1   B|"])
@@ -181,27 +339,33 @@ class FoodValueTest(unittest.TestCase):
         self.assertGreater(_value_of(near), 0.0)
         self.assertGreater(_value_of(near), _value_of(far))
 
-    def test_a_digit_they_are_nearer_to_but_do_not_want_still_counts(self):
-        # They are on a cycle of their own, so a piece we want is usually
-        # one they have no reason to take -- conceding it would give up
-        # food nobody is contesting.
-        position = self._position(["|A    1B|"], wanted=1, theirs=4)
+    def test_the_term_is_never_negative_however_the_race_looks(self):
+        # It used to net the opponent's run off ours, which made *scoring*
+        # read as a loss whenever they were better placed for the next
+        # digit -- and the bot stopped eating. See game/search.py.
+        position = self._position(["|A    1B|"], wanted=1, contested=True)
 
         self.assertGreater(_value_of(position), 0.0)
 
-    def test_a_digit_they_are_nearer_to_and_do_want_nets_against_us(self):
-        # The one-in-nine case where the race is real: they are a step
-        # from it and we are five, so the board favours them.
-        position = self._position(["|A    1B|"], wanted=1, theirs=1)
+    def test_taking_the_digit_beats_standing_next_to_it(self):
+        # The bug that cost 13 of 15 logged matches: being beside the food
+        # must never be worth more than eating it.
+        beside = self._position(["|A1    B|"], wanted=1, contested=True)
+        search = ThreePlySearch()
 
-        self.assertLess(_value_of(position), 0.0)
+        gained, after = search._advanced(beside, Direction.RIGHT)
 
-    def test_taking_a_digit_only_they_want_is_worth_more_than_leaving_it(self):
-        # Denial: the 6 is nothing to us and everything to them.
-        left = self._position(["|A  6 B|"], wanted=2, theirs=6)
-        taken = left.replacing(food=left.without((0, 3)))
+        self.assertEqual(gained, 100.0)
+        self.assertGreater(gained + _value_of(after, 0.95), _value_of(beside, 0.95))
 
-        self.assertGreater(_value_of(taken), _value_of(left))
+    def test_being_nearer_to_the_shared_digit_reads_in_our_favour(self):
+        # One cycle, so there is no such thing as a digit only one side
+        # wants -- the term is asking who wins the race to it.
+        ours = self._position(["|A1     B|"], wanted=1, contested=True)
+        theirs = self._position(["|A     1B|"], wanted=1, contested=True)
+
+        self.assertGreater(_value_of(ours), 0.0)
+        self.assertGreater(_value_of(ours), _value_of(theirs))
 
     def test_a_board_with_no_food_is_worth_nothing_rather_than_raising(self):
         position = self._position(["|A     B|"])
@@ -265,6 +429,37 @@ class EatenFoodTest(unittest.TestCase):
         self.assertIsNotNone(eats)
         self.assertIsNotNone(passes)
         self.assertLess(eats, passes)
+
+
+class TheirRepliesTest(unittest.TestCase):
+    def test_a_wrong_digit_beside_their_head_is_not_a_reply_they_would_make(self):
+        # B can step LEFT onto a 7 it may not eat, or UP/DOWN onto free
+        # cells: the 7 is a fine, and the average must not count it.
+        rows = [_row(""), _row("A    7B"), _row("")]
+        position = Position.from_context(_context(rows), 1)
+
+        self.assertNotIn(Direction.LEFT, _their_replies(position))
+        self.assertIn(Direction.UP, _their_replies(position))
+
+    def test_the_wanted_digit_beside_their_head_is_a_reply_they_would_make(self):
+        rows = [_row(""), _row("A    1B"), _row("")]
+        position = Position.from_context(_context(rows), 1)
+
+        self.assertIn(Direction.LEFT, _their_replies(position))
+
+    def test_they_take_the_fine_over_the_wall_when_nothing_else_lives(self):
+        # B's only living reply is onto the 7: a wall of A above and
+        # below, its own body to the right.
+        rows = ["|   a |", "|a 7Bb|", "|  aAb|"]
+        position = Position.from_context(_context(rows), 1)
+
+        self.assertEqual(_their_replies(position), [Direction.LEFT])
+
+    def test_a_reply_that_kills_them_is_never_listed(self):
+        rows = ["| a   |", "|aBa  |", "| aa  |", "| A   |"]
+        position = Position.from_context(_context(rows))
+
+        self.assertEqual(_their_replies(position), [])
 
 
 class ReplyValueTest(unittest.TestCase):

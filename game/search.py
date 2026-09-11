@@ -52,7 +52,7 @@ from game.chain import DEFAULT_DECAY, best_chain
 from game.board import Board
 from game.direction import Direction, step
 from game.safety import SafetyContext
-from game.sequence import FIRST_WANTED, after_eating, score_for
+from game.sequence import FIRST_WANTED, WRONG_DIGIT, after_eating, score_for
 
 Cell = tuple[int, int]
 
@@ -84,19 +84,34 @@ KILL_SCORE = 1500.0
 # bites a game against a mean score of -161, where 1.0 scores 3.28 and
 # +1348. At 0.5 it under-rates the approach and eats 0.48. Leave it at 1.
 #
-# Territory and space were re-swept under the numbered rules, 200 games
-# apiece against `GreedyStrategy`. Space is flat (0: 82.0%, 100: 81.5%,
-# 300: 81.2%) and 100 is kept for want of a reason to move it. Territory
-# is flat downward and steeply bad upward -- 0: 81.5%, 55: 81.5%,
-# 200: 70.5%, 600: 65.0% -- because a big territory term crowds out the
-# food term it is now denominated against. 0 scores the same and eats
-# slightly more, but that is measured against an opponent who doesn't
-# contest space; 55 is kept as the reading that doesn't overfit to it.
+# Territory and space were re-swept with the race model in place, 200
+# games apiece against a frozen copy of the previous bot. Space is flat
+# (100: 65.5%, 200: 66.0%) and 100 is kept for want of a reason to move
+# it. Territory pays: 55 scores 65.5% with a margin of +527 and 14 deaths,
+# 110 scores 71.0%, +660 and 9, 165 scores 68.8%, +659 and 9, 220 scores
+# 68.0%, +807 and 10 -- a plateau from 110 up, inside which the bot eats
+# more the heavier the term (6.5 bites a game at 55, 7.7 at 220), since
+# owning ground is being placed for the digits to come. Against `greedy`
+# 110 measures 85.5% and +1738 to 55's 84.0% and +1605, so it isn't
+# bought at the beeliner's expense. 110 is the middle of the plateau and
+# the setting with the fewest deaths, not its best single point.
+#
+# The old reading -- that territory above 55 was steeply bad -- was made
+# with the 0.5-decay food term, worth a few points beyond six steps, which
+# any territory term could crowd out. The race term is denominated in
+# hundreds and holds its own.
 FOOD_WEIGHT = 1.0
 FOOD_DECAY = DEFAULT_DECAY
-TERRITORY_WEIGHT = 55.0
+TERRITORY_WEIGHT = 110.0
 SPACE_WEIGHT = 100.0
 PESSIMISM = 0.15
+
+# Charged at a leaf where our head has at most one exit the opponent
+# can't step into first (`_exits`). Not a death -- the exit is real -- but
+# a corridor they can herd us along, and the race-model bot's deaths were
+# mostly that: an edge run with the opponent one row inside. Swept in the
+# arena against the frozen bot; see docs/algoritmo.md.
+CORRIDOR_WEIGHT = 40.0
 
 _UNREACHABLE = float("inf")
 
@@ -110,12 +125,17 @@ class Position:
     mine: Body
     theirs: Body | None
     food: tuple[tuple[Cell, int], ...]  # (cell, digit), frozen so Position stays hashable
-    wanted: int = FIRST_WANTED
-    theirs_wanted: int = FIRST_WANTED
+    wanted: int = FIRST_WANTED  # shared: one cycle, both snakes
 
     @property
     def blocked(self) -> frozenset[Cell]:
         return frozenset(self.mine) | frozenset(self.theirs or ())
+
+    @property
+    def fines(self) -> frozenset[Cell]:
+        """The digits neither snake may eat: a 500-point fine to land on,
+        and no way through -- see `Board.distances_from`'s `terminal`."""
+        return frozenset(cell for cell, digit in self.food if digit != self.wanted)
 
     @property
     def digits(self) -> dict[Cell, int]:
@@ -134,7 +154,6 @@ class Position:
             theirs=order_body(opponent.head, opponent.occupied) if opponent else None,
             food=tuple(sorted(context.board.food_digits().items())),
             wanted=context.wanted if wanted is None else wanted,
-            theirs_wanted=context.their_wanted,
         )
 
     def replacing(self, **changes) -> "Position":
@@ -171,12 +190,14 @@ class ThreePlySearch:
         territory_weight: float = TERRITORY_WEIGHT,
         space_weight: float = SPACE_WEIGHT,
         pessimism: float = PESSIMISM,
+        corridor_weight: float = CORRIDOR_WEIGHT,
     ):
         self._food_weight = food_weight
         self._food_decay = food_decay
         self._territory_weight = territory_weight
         self._space_weight = space_weight
         self._pessimism = pessimism
+        self._corridor_weight = corridor_weight
 
     def best_move(self, context: SafetyContext, wanted: int = FIRST_WANTED) -> Direction:
         """The highest-scoring move. Callers handle the case where nothing
@@ -221,7 +242,7 @@ class ThreePlySearch:
 
     def _reply_value(self, position: Position) -> float:
         """What the position is worth once the opponent has answered."""
-        outcomes = [self._after_reply(position, d) for d in Direction]
+        outcomes = [self._after_reply(position, d) for d in _their_replies(position)]
         outcomes = [value for value in outcomes if value is not None]
         if not outcomes:
             return KILL_SCORE  # every reply available to them is fatal
@@ -232,21 +253,13 @@ class ThreePlySearch:
     def _after_reply(self, position: Position, direction: Direction) -> float | None:
         """`None` for a reply that kills the opponent -- they won't play it.
 
-Their bite is charged against us at what it pays *them*, which is
-        knowable: both snakes start on the same digit and a side's score
-        jump says exactly what it just ate, so `game.sequence` follows
-        their cycle as precisely as ours.
-
-        This is the half of opponent-cycle knowledge that does *not* show
-        up in the arena -- over 600 games it scored 52.0% against a bot
-        blind to their cycle, where blind-on-blind scores 52.3%. It is
-        kept anyway, because without it the search is indifferent to the
-        opponent scoring: when they take a piece we were both after, our
-        run and theirs both fall to nothing and the position reads as
-        fine, though they have just banked the points. Six hundred noisy
-        games saying "no difference" is not evidence that being wrong
-        about that is free. `_food_value`'s denial term is the half that
-        does measure -- see there.
+        Their bite is charged against us at what it pays *them*: the
+        cycle is shared, so the digit they take is the one we wanted,
+        and the window slides on for both of us. Without this the search
+        is indifferent to the opponent scoring -- when they take the
+        piece we were racing for, our plan simply moves on to the next
+        digit and the position reads as fine, though they have just
+        banked the points.
         """
         theirs, eaten = _stepped(position.theirs, direction, position.digits)
         blocked = frozenset(position.mine) | frozenset(theirs.cells[1:])
@@ -257,9 +270,9 @@ Their bite is charged against us at what it pays *them*, which is
         answered = position.replacing(
             theirs=theirs,
             food=position.without(theirs.head),
-            theirs_wanted=after_eating(eaten, position.theirs_wanted),
+            wanted=after_eating(eaten, position.wanted),
         )
-        return self._our_best(answered) - float(score_for(eaten, position.theirs_wanted))
+        return self._our_best(answered) - float(score_for(eaten, position.wanted))
 
     def _our_best(self, position: Position) -> float:
         """The third ply: the best we can do once they have answered.
@@ -281,17 +294,166 @@ Their bite is charged against us at what it pays *them*, which is
             yield self._advanced(position, direction)
 
     def _evaluate(self, position: Position) -> float:
-        board, blocked = position.board, position.blocked
-        reach = board.distances_from(position.mine.head, blocked)
-        if len(reach) < len(position.mine):
-            return _doomed(len(reach), len(position.mine))
+        """The position's worth, with the four digits we may not eat as
+        cells we can land on but not pass through: we never step on one
+        while any other move lives, so a pocket whose only way out is
+        across a digit is a pocket. Room that opens up only once we pay
+        the fine is scored as the fine, not as room -- see `_fenced`.
 
-        cells = max(board.height * board.width, 1)
+        The logged death this prices: parked in a corner beside a 4 that
+        wasn't edible yet, the opponent closed the one free cell, and the
+        only move left was the 4 -- a 500-point bite into a dead end. The
+        flood fill had counted the 4 as an exit the whole way in.
+
+        The digits stay *reachable* all the same -- they are the targets
+        the race in `game.chain` is run for. Walling them off outright was
+        tried first and quietly cut the race down to its first digit,
+        which cost fifteen points of win rate against the frozen bot.
+        """
+        exits = _exits(position)
+        if exits.doomed:
+            return DEATH_SCORE
+        held = _reach(position, fenced=True, contested=True)
+        if _room(held, position.fines) < len(position.mine):
+            return self._fenced(position)
+        reach = _reach(position, fenced=True)
+        return self._terms(position, reach, fenced=True) - self._corridor_weight * exits.cornered
+
+    def _fenced(self, position: Position) -> float:
+        """Too little room once the digits we may not eat are impassable
+        and the cells beside the opponent's head are theirs. If a wrong
+        bite would open enough room, that is what it costs; if not, this
+        is the death `_doomed` says it is."""
+        held = _reach(position, fenced=False, contested=True)
+        if len(held) < len(position.mine):
+            return _doomed(len(held), len(position.mine))
+        return WRONG_DIGIT + self._terms(position, _reach(position, fenced=False), fenced=False)
+
+    def _terms(self, position: Position, reach: dict[Cell, int], fenced: bool) -> float:
+        theirs = _their_reach(position, fenced)
+        fines = position.fines if fenced else frozenset()
+        cells = max(position.board.height * position.board.width, 1)
         return (
-            self._food_weight * _food_value(position, reach, self._food_decay)
-            + self._territory_weight * _territory(position, reach, blocked) / cells
-            + self._space_weight * len(reach) / cells
+            self._food_weight * _food_value(position, reach, theirs, self._food_decay)
+            + self._territory_weight * _territory(reach, theirs) / cells
+            + self._space_weight * _room(reach, fines) / cells
         )
+
+
+@dataclass(frozen=True)
+class _Exits:
+    """Where our head can go next from a leaf position, and how many of
+    those cells the opponent -- who moves next -- cannot take first."""
+
+    total: int
+    uncontested: int
+
+    @property
+    def doomed(self) -> bool:
+        """One way out, and they can step into it before we do."""
+        return self.total == 1 and self.uncontested == 0
+
+    @property
+    def cornered(self) -> bool:
+        """At most one exit they can't take, and at least one they can: a
+        corridor they are in a position to herd us along, whatever the
+        flood fill says about the room beyond it. A single exit with the
+        opponent nowhere near it -- a gap between our own body and the
+        wall -- is not that, and charging for it sent the bot up an edge
+        and straight into a real shadow (arena seed 1024)."""
+        return self.uncontested <= 1 and self.total > self.uncontested
+
+
+def _exits(position: Position) -> _Exits:
+    """The leaf is judged with the opponent to move, so a cell beside their
+    head is theirs for the asking. Two of the three arena deaths in the
+    first 40 games of the race-model bot were the same shape: running
+    along an edge with the opponent one row inside, head level with ours,
+    every move forced for ten turns until the wall. Flood fill and
+    territory both read the position as fine the whole way, because the
+    room *was* there -- it was the exit that wasn't.
+    """
+    exits = _free_neighbours(position, position.mine.head)
+    if position.theirs is None:
+        return _Exits(len(exits), len(exits))
+    contested = set(_neighbours(position.theirs.head))
+    return _Exits(len(exits), len(exits - contested))
+
+
+def _free_neighbours(position: Position, cell: Cell) -> frozenset[Cell]:
+    board, blocked = position.board, position.blocked
+    return frozenset(
+        neighbour for neighbour in _neighbours(cell)
+        if board.in_bounds(*neighbour) and neighbour not in blocked
+    )
+
+
+def _neighbours(cell: Cell) -> tuple[Cell, ...]:
+    return tuple(step(cell, direction) for direction in Direction)
+
+
+def _their_replies(position: Position) -> list[Direction]:
+    """The replies the opponent might actually play: the ones that don't
+    kill them and, among those, the ones that don't swallow a digit they
+    aren't allowed to -- unless every living reply does, in which case
+    they take the fine over the wall, as `SafetyContext.safe_moves` has
+    us do.
+
+    Averaging over all four used to count a wrong bite as a reply they
+    might make, and since it is scored at what it pays them it read as
+    +500 for us: every position with a stray digit beside their head was
+    inflated by a move no bot in the logs has ever played.
+    """
+    alive = [d for d in Direction if not _reply_dies(position, d)]
+    return _without_wrong_bites(position, alive) or alive
+
+
+def _without_wrong_bites(position: Position, directions: list[Direction]) -> list[Direction]:
+    digits = position.digits
+    return [
+        d for d in directions
+        if digits.get(step(position.theirs.head, d)) in (None, position.wanted)
+    ]
+
+
+def _reply_dies(position: Position, direction: Direction) -> bool:
+    theirs, _ = _stepped(position.theirs, direction, position.digits)
+    blocked = frozenset(position.mine) | frozenset(theirs.cells[1:])
+    return _dies(position.board, theirs.head, blocked)
+
+
+def _reach(position: Position, fenced: bool, contested: bool = False) -> dict[Cell, int]:
+    """BFS distances from our head. `fenced` makes the digits we may not
+    eat reachable but impassable; otherwise they are ordinary cells.
+
+    `contested` also walls off the cells beside the opponent's head. The
+    leaf is judged with them to move, so whichever of those they want is
+    theirs -- the rule `SafetyContext.uncontested_moves` already applies
+    at the root, and the room it measures is the room we actually keep.
+    An arena death (seed 1020) was a pocket the plain flood fill read as
+    138 cells of board, because its one mouth was the cell their head was
+    about to step into.
+    """
+    terminal = position.fines if fenced else frozenset()
+    blocked = position.blocked
+    if contested and position.theirs is not None:
+        blocked = blocked | frozenset(_neighbours(position.theirs.head))
+    return position.board.distances_from(position.mine.head, blocked, terminal)
+
+
+def _their_reach(position: Position, fenced: bool) -> dict[Cell, int] | None:
+    """The same from the opponent's head, or None once they are gone.
+    Computed once per leaf and shared by the food and territory terms."""
+    if position.theirs is None:
+        return None
+    terminal = position.fines if fenced else frozenset()
+    return position.board.distances_from(position.theirs.head, position.blocked, terminal)
+
+
+def _room(reach: dict[Cell, int], fines: frozenset[Cell]) -> int:
+    """Cells we can actually occupy: everything reached, less the digits
+    we would only ever land on under duress."""
+    return len(reach) - sum(1 for cell in fines if cell in reach)
 
 
 def _dies(board: Board, head: Cell, blocked: frozenset[Cell]) -> bool:
@@ -306,48 +468,34 @@ def _doomed(space: int, length: int) -> float:
     return DEATH_SCORE * (1 - space / length)
 
 
-def _food_value(position: Position, reach: dict[Cell, int], decay: float) -> float:
-    """What the board's food is worth from here, ours minus theirs.
+def _food_value(
+    position: Position,
+    reach: dict[Cell, int],
+    theirs: dict[Cell, int] | None,
+    decay: float,
+) -> float:
+    """What the board's food is worth from here: the bites we are
+    predicted to win in the race for the window, each discounted by how
+    many turns off it is (`game.chain`).
 
-    Our own side is the best run of bites we could start (`game.chain`),
-    discounted by how far off each one is -- what lets the search see that
-    a 500-point bite it doesn't want is the entry fee for the three that
-    follow.
-
-    Theirs is subtracted because it is a real cost to us and, unlike the
-    old unnumbered game, we can price it exactly. Both snakes begin on the
-    same digit and a side's score jump says what it just ate, so
-    `game.sequence` follows their cycle as surely as ours. Netting the two
-    is what makes the bot *deny*: a piece only they want is worth taking
-    off the board even at 500 to us, because it costs them the digit and
-    strands their cycle until they pay to re-enter. No special case is
-    needed for it -- a move that shortens their best run raises this term
-    by exactly what the run was worth to them.
-
-    Neither side is ever negative on its own: eating is a choice, so a run
-    that would lose points is declined rather than scored as a bad board.
+    It is a value of *our* bites only, never a net of theirs. Netting the
+    opponent's run off ours was tried and stopped the bot eating: taking
+    a digit slides the window for both sides, so the term after the bite
+    measures a different race -- the one for the next digit -- and when
+    the opponent happened to be better placed for that one, our own
+    scoring read as a loss. On the logged board at turn 288 of 847159a8
+    stepping onto the 1 was worth +100 and swung the term from +77 to
+    -130, so the bot stepped away, and kept stepping away for 150 turns.
+    The race model never flips sign that way: it only ever adds what we
+    take, and a digit they will beat us to simply isn't added.
     """
     if not position.food:
         return 0.0
-    ours = _run_value(position, position.wanted, position.mine.head, reach, decay)
-    return ours - _their_run_value(position, decay)
-
-
-def _their_run_value(position: Position, decay: float) -> float:
-    if position.theirs is None:
-        return 0.0
-    theirs = position.board.distances_from(position.theirs.head, position.blocked)
-    return _run_value(position, position.theirs_wanted, position.theirs.head, theirs, decay)
-
-
-def _run_value(
-    position: Position, wanted: int, head: Cell, reach: dict[Cell, int], decay: float
-) -> float:
-    chain = best_chain(position.digits, wanted, reach, decay)
+    chain = best_chain(position.digits, position.wanted, reach, decay, their_reach=theirs)
     return chain.value if chain else 0.0
 
 
-def _territory(position: Position, reach: dict[Cell, int], blocked: frozenset[Cell]) -> int:
+def _territory(reach: dict[Cell, int], theirs: dict[Cell, int] | None) -> int:
     """Cells we'd get to strictly sooner than the opponent would.
 
     Food spawns uniformly at random and is replaced the moment it's
@@ -355,7 +503,6 @@ def _territory(position: Position, reach: dict[Cell, int], blocked: frozenset[Ce
     its share of the board by this measure -- which is why it's worth
     points here and not just a tiebreak.
     """
-    if position.theirs is None:
+    if theirs is None:
         return len(reach)
-    theirs = position.board.distances_from(position.theirs.head, blocked)
     return sum(1 for cell, steps in reach.items() if steps < theirs.get(cell, _UNREACHABLE))
