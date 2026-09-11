@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from game.board import Board, parse_size
-from game.sequence import FIRST_WANTED, declared_wanted
+from game.sequence import wanted_from
 
 
 @dataclass
@@ -16,19 +16,15 @@ class TurnState:
     score_1: int
     score_2: int
     remaining_moves: int = 0
-    # The digit we must eat next (see `game.sequence`). The server is not
-    # known to state it; when it doesn't, `wanted_declared` stays False and
-    # `bot.snake_bot` fills the field in from what we have eaten so far.
-    wanted: int = FIRST_WANTED
-    wanted_declared: bool = False
-    # Where the opponent is in their own cycle. Knowable exactly from
-    # their score jumps (see `game.sequence.SequenceTracker`), and filled
-    # in by `bot.snake_bot` alongside `wanted`.
-    their_wanted: int = FIRST_WANTED
+
+    @property
+    def wanted(self) -> int:
+        """The digit that may be eaten -- the start of the run of five the
+        board holds. Shared with the opponent: one cycle, not two."""
+        return wanted_from(self.board)
 
     @classmethod
     def from_event_data(cls, data: dict) -> "TurnState":
-        declared = declared_wanted(data)
         return cls(
             game_id=data["game_id"],
             turn_token=data["turn_token"],
@@ -37,21 +33,7 @@ class TurnState:
             score_1=data.get("score_1", 0),
             score_2=data.get("score_2", 0),
             remaining_moves=data.get("remaining_moves", 0),
-            wanted=declared if declared is not None else FIRST_WANTED,
-            wanted_declared=declared is not None,
-            their_wanted=_declared_their_wanted(data),
         )
-
-
-def _declared_their_wanted(data: dict) -> int:
-    """The opponent's place in their own cycle, if the payload states it.
-
-    The live server isn't known to, and `game.sequence.SequenceTracker`
-    works it out from their score jumps instead; `training.arena` states
-    it because it knows.
-    """
-    digit = declared_wanted({"next_digit": data.get("their_next_digit")})
-    return digit if digit is not None else FIRST_WANTED
 
 
 def board_from_event_data(data: dict) -> Board:
