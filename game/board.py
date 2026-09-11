@@ -90,7 +90,10 @@ class Board:
         return len(self._bfs_distances(start, blocked))
 
     def distances_from(
-        self, start: tuple[int, int], blocked: frozenset[tuple[int, int]]
+        self,
+        start: tuple[int, int],
+        blocked: frozenset[tuple[int, int]],
+        terminal: frozenset[tuple[int, int]] = frozenset(),
     ) -> dict[tuple[int, int], int]:
         """BFS shortest-step distance from `start` to every reachable cell.
 
@@ -98,11 +101,19 @@ class Board:
         e.g. computing distances from a snake's own current head, which is
         naturally a member of that snake's occupied-cells set. `blocked`
         only prevents moving *into* a cell, not being the start.
+
+        A `terminal` cell can be stepped onto but not through: it gets a
+        distance, and nothing is reached by way of it. That is what a
+        digit we may not eat is -- a 500-point fine to land on and no road
+        to anywhere, while any other move is open (see `game.search`).
         """
-        return self._bfs_distances(start, blocked)
+        return self._bfs_distances(start, blocked, terminal)
 
     def _bfs_distances(
-        self, start: tuple[int, int], blocked: frozenset[tuple[int, int]]
+        self,
+        start: tuple[int, int],
+        blocked: frozenset[tuple[int, int]],
+        terminal: frozenset[tuple[int, int]] = frozenset(),
     ) -> dict[tuple[int, int], int]:
         """Shared flood-fill core behind `reachable_area`/`distances_from`:
         BFS step-distances from `start` to every cell reachable without
@@ -116,13 +127,26 @@ class Board:
         distances = {start: 0}
         frontier = deque([start])
         while frontier:
-            row, col = frontier.popleft()
-            for neighbor in self._neighbors(row, col):
-                if self._blocked_or_seen(neighbor, distances, blocked):
-                    continue
-                distances[neighbor] = distances[(row, col)] + 1
-                frontier.append(neighbor)
+            self._expand(frontier.popleft(), distances, frontier, blocked, terminal)
         return distances
+
+    def _expand(
+        self,
+        cell: tuple[int, int],
+        distances: dict[tuple[int, int], int],
+        frontier: deque,
+        blocked: frozenset[tuple[int, int]],
+        terminal: frozenset[tuple[int, int]],
+    ) -> None:
+        """One BFS step: record every unseen, unblocked neighbour of `cell`
+        and queue it -- unless it is terminal, which is reached but never
+        expanded."""
+        for neighbor in self._neighbors(*cell):
+            if self._blocked_or_seen(neighbor, distances, blocked):
+                continue
+            distances[neighbor] = distances[cell] + 1
+            if neighbor not in terminal:
+                frontier.append(neighbor)
 
     @staticmethod
     def _neighbors(row: int, col: int) -> tuple[tuple[int, int], ...]:

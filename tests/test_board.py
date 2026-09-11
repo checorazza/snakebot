@@ -129,5 +129,29 @@ class DeclaredSizeTest(unittest.TestCase):
         self.assertEqual((board.height, board.width), (2, 3))
 
 
+class TerminalCellsTest(unittest.TestCase):
+    """A terminal cell is reached but never passed through -- what a digit
+    we may not eat is to the search (see game/search.py)."""
+
+    def test_a_terminal_cell_gets_a_distance_but_nothing_beyond_it_does(self):
+        board = Board.parse("|A7   |")
+
+        distances = board.distances_from((0, 0), frozenset(), terminal=frozenset({(0, 1)}))
+
+        self.assertEqual(distances, {(0, 0): 0, (0, 1): 1})
+
+    def test_cells_reachable_another_way_are_still_reached(self):
+        board = Board.parse("|A7 |\n|   |")
+
+        distances = board.distances_from((0, 0), frozenset(), terminal=frozenset({(0, 1)}))
+
+        self.assertEqual(distances[(0, 2)], 4)  # round through the second row, not through the 7
+
+    def test_without_terminal_cells_nothing_changes(self):
+        board = Board.parse("|A7   |")
+
+        self.assertEqual(len(board.distances_from((0, 0), frozenset())), 5)
+
+
 if __name__ == "__main__":
     unittest.main()
