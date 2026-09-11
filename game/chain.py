@@ -1,81 +1,99 @@
-"""Planning a run of bites.
+"""Planning a run of bites as the race it is.
 
-Only the digit we are allowed to eat moves the cycle on. A wrong one is a
-500-point fine that changes nothing, so there is no buying your way into
-the cycle -- a run has to *start* on the digit we already want, and every
-link after it is a correct bite: `wanted`, then `wanted + 1`, then
-`wanted + 2`, while the board happens to hold them.
+The board always holds five consecutive digits and the edible one is the
+digit that run starts at, so the next five pieces we need are on the board
+at all times, in order (`game.sequence`). There is one cycle, shared:
+whoever takes the edible digit slides the window on for *both* snakes. The
+food half of the game is therefore a race, and this module prices a
+position by playing that race out.
 
-That makes runs rarer and much more valuable than a single bite. Five of
-the nine digits are out at any time, so the piece we need is missing well
-over a third of the time, and when it is missing there is nothing to do
-but hold ground: the board only changes when a piece is taken, by either
-snake, and we cannot take one to make that happen. Paying 500 to clear a
-piece and hope its replacement is the digit we want is a losing trade at
-any digit -- a one-in-nine shot at 900 for a certain 500 -- so nothing
-here proposes it. Wrong bites remain worth taking for one reason only,
-and it is not planned here: they deny the *opponent* a piece, which
-`game.search`'s food term prices directly.
+Two snakes, five digits, in order. For each digit, whoever can step onto
+it first -- once it has become edible, so a snake that arrives early
+waits beside it -- takes it and now stands there; the other is assumed to
+have spent the time heading for the digit after. The bites we are
+predicted to win are summed, each discounted by `decay ** turns`, so a
+digit we take in three moves is worth more than one we take in twelve,
+and one the opponent will beat us to is worth nothing however close we
+stand to it -- what it is worth is being first to the one *after* it,
+which is already on the board.
 
-A chain's worth is what its bites pay, each discounted by how far off it
-is -- `decay ** steps`. Distance to the first link is the real path (the
-caller's BFS); between links it is Manhattan, which is what the old
-two-hop target selection used and is close enough for ranking.
+The first digit is the exception, and it is soft rather than settled: the
+two plans -- we get it, they get it -- are weighted by how likely each is
+to arrive first. Being two steps behind still leaves something to gain by
+closing to one, because real opponents hesitate, detour and stop to avoid
+each other (the logged opponent sat within two cells of an edible digit
+for a hundred turns without taking it); being far behind sends us to the
+next digit instead of into a race we cannot win.
+
+What this replaced, and why. The previous term valued the run from the
+edible digit onward, discounted `0.5 ** steps`, regardless of the
+opponent. Steep enough to stop the bot committing to a five-bite route
+across the board, it also left the term with no gradient at all past six
+or seven steps: at ten steps a 3 was worth 0.20 points against a
+territory term that moved by five for a single step sideways. In the
+logged losses the bot looped through the same four or five cells for
+100-plus turns with the edible digit ten to fifteen steps away, eating
+nothing -- 150-249 over a full game in one, 448-150 in another, where the
+opponent did the same. Against a bot that beelines, a term that only sees
+nearby food costs little; against one that races properly it costs the
+whole game.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
-from game.sequence import CORRECT_DIGIT_POINTS, following, score_for
+from game.sequence import CORRECT_DIGIT_POINTS, WINDOW, window_order
 
 Cell = tuple[int, int]
 
 # One link per piece on the board is the most a chain can ever have.
-MAX_LINKS = 5
+MAX_LINKS = WINDOW
 
-# How much a bite is discounted per step away. Gentle, because the term is
-# in real points now and walking ten steps of a 150-turn game costs about
-# ten points, not two thirds of the prize. It cannot be 1.0 even so: a
-# flat term has no gradient, nothing pulls the snake *towards* a run, and
-# eating collapses to 0.14 bites a game. Swept against `GreedyStrategy`
-# over 200 games apiece -- 0.975: 75.2%, 0.98: 79.0%, 0.985: 81.5%,
-# 0.99: 80.5%, 0.995: 76.5%, 0.998: 66.0%.
-# Swept under the confirmed rules against `GreedyStrategy`, 300 games
-# apiece: 0.90 scores 49.8%, 0.95 50.7%, 0.985 47.0%, 0.995 44.7%. The
-# win rates are inside the noise of each other but the bite counts are
-# not -- 0.65 a game at 0.90 and 0.95, against 0.39 at 0.995 -- because a
-# gentle discount flattens the term and leaves nothing pulling the snake
-# towards a run. The old 0.985 was tuned when a run could be bought into
-# and had to reach much further to be worth it.
-DEFAULT_DECAY = 0.95
+# How much a bite is discounted per turn away. Swept with the race model
+# in place -- see docs/algoritmo.md for the table.
+DEFAULT_DECAY = 0.90
 
-# A tempting idea that does not work, recorded so it isn't tried twice.
-# A 1 pays 100, against a territory term worth up to 55 and a space term
-# worth up to 100, so the bot declines cheap digits -- and yet eating the
-# 1 is the only route to the 9. Paying a bonus for advancing the cycle
-# looks like the fix and is worse at every size: 200 and 400 both drop
-# eating from 0.65 bites a game to 0.22, and the score with it.
-#
-# The reason is the one `game.search`'s FOOD_WEIGHT comment gives. This
-# term is what *approaching* a run is worth, and `ThreePlySearch._advanced`
-# pays what taking one is actually worth. Inflate one and not the other
-# and the bot plays the gap: it sits beside food, collecting the promise
-# rather than the points. Any option value for cycle position has to be
-# credited in both places or in neither.
+# How sharply the first digit's race is decided, in turns. The chance we
+# get there first is a logistic in (their arrival - ours - 0.5) / this:
+# one turn ahead reads as two-to-one in our favour, three turns ahead as
+# near-certain, a dead heat slightly against us, since the position is
+# judged with the opponent to move.
+RACE_SOFTNESS = 0.7
+
+# A bite we reach before it is edible is discounted by the turn we could
+# actually take it on, not by when we arrive beside it. Crediting the
+# early arrival instead -- so that standing two steps from the next digit
+# beats standing six from it while the opponent is still on their way to
+# the current one -- looks like the missing gradient and is a trap: it
+# sends the bot to wait beside the *next* digit and, against an opponent
+# who hesitates over the current one, both snakes then stand still. Over
+# 200 games against the frozen bot, crediting half the wait cut our bites
+# from 6.2 a game to 4.8 and raised our deaths from 19 to 32 (win rate
+# 62% to 52%); crediting all of it, 4.4 bites and 42 deaths. The digit in
+# front of us is the one to race for.
+
+# Largest logistic argument worth evaluating; past it the answer is 0 or 1
+# to machine precision, and exp would overflow long before a board's
+# longest path could get it there.
+_LOGISTIC_LIMIT = 60.0
 
 
 @dataclass(frozen=True)
 class Chain:
-    """A run of bites: the cells in the order they would be eaten, and
-    what the run is worth from where we are standing."""
+    """The bites we are predicted to win, in the order we would take
+    them, and what they are worth from where we stand."""
 
     cells: tuple[Cell, ...]
     value: float
+    # Where to head when `cells` is empty -- the nearest digit of the
+    # window, though we are not expected to get it. Read via `target`.
+    fallback: Cell | None = None
 
     @property
     def target(self) -> Cell:
         """The bite to actually head for. The rest of the chain is why."""
-        return self.cells[0]
+        return self.cells[0] if self.cells else self.fallback
 
 
 def best_chain(
@@ -83,69 +101,173 @@ def best_chain(
     wanted: int,
     reach: dict[Cell, int],
     decay: float | None = None,
+    their_reach: dict[Cell, int] | None = None,
 ) -> Chain | None:
-    """The most valuable run of bites we could take, or None when the
-    digit we want isn't on the board -- which is the usual case."""
-    runs = _runs(digits, wanted, reach, DEFAULT_DECAY if decay is None else decay)
-    return max(runs, key=lambda run: run.value, default=None)
+    """What the board's food is worth to us, or None when we can reach
+    none of the five digits at all -- walled off behind a body.
 
-
-def _runs(
-    digits: dict[Cell, int], wanted: int, reach: dict[Cell, int], decay: float
-) -> list[Chain]:
-    """One candidate run per copy of the wanted digit we could reach. A
-    run can only open on that digit; nothing else advances the cycle."""
-    return [
-        _chain_from(cell, digits, wanted, reach, decay)
-        for cell, digit in digits.items()
-        if digit == wanted and cell in reach
-    ]
-
-
-def _chain_from(
-    start: Cell,
-    digits: dict[Cell, int],
-    wanted: int,
-    reach: dict[Cell, int],
-    decay: float,
-) -> Chain:
-    """The run beginning by eating the wanted digit on `start` and
-    following the cycle up through the board.
-
-    Every link has to be somewhere we could actually get to, not just the
-    first: a piece walled off behind our own body is no use as the second
-    bite of a plan either.
+    `reach`/`their_reach` are BFS distances from each head; `their_reach`
+    None means there is no opponent, and the race is ours alone.
     """
-    digit = wanted
-    distance = reach[start]
-    value = score_for(digit, wanted) * decay ** distance
-    cells, used, cell = [start], {start}, start
-    while len(cells) < MAX_LINKS:
-        digit = following(digit)
-        nxt = _nearest(cell, digit, digits, used, reach)
-        if nxt is None:
-            break
-        distance += _manhattan(cell, nxt)
-        value += digit * CORRECT_DIGIT_POINTS * decay ** distance
-        cells.append(nxt)
-        used.add(nxt)
-        cell = nxt
-    return Chain(tuple(cells), value)
+    order = window_order(wanted)
+    reachable = _reachable(order, digits, reach)
+    if not reachable:
+        return None
+    standing = _Standing.at_the_start(reach, their_reach)
+    odds = standing.first_digit_odds(_cells_of(digits, order[0]))
+    win = _race(order, digits, standing, decay, first_to_us=True)
+    lose = _race(order, digits, standing, decay, first_to_us=False)
+    likelier = win if odds >= 0.5 else lose
+    return Chain(
+        cells=likelier.cells,
+        value=odds * win.value + (1 - odds) * lose.value,
+        fallback=min(reachable, key=reach.__getitem__),
+    )
 
 
-def _nearest(
-    origin: Cell,
-    digit: int,
+def _reachable(order: tuple[int, ...], digits: dict[Cell, int], reach: dict[Cell, int]) -> list[Cell]:
+    """The window's cells we can get to at all, in the order they become
+    edible."""
+    return [cell for digit in order for cell in _cells_of(digits, digit) if cell in reach]
+
+
+@dataclass(frozen=True)
+class _Bite:
+    """One snake's best shot at a digit: the turn it could bite on, and
+    which copy of the digit."""
+
+    turn: int
+    cell: Cell
+
+
+@dataclass(frozen=True)
+class _Runner:
+    """One snake in the race: its BFS from where it really is, and -- once
+    it has taken a digit -- the cell it now stands on and the turn it got
+    there. Distances from a cell it has moved to are Manhattan, which the
+    old two-hop target selection found close enough for ranking; a cell
+    its BFS never reached stays out of reach, since a body in the way
+    doesn't move far in a few turns."""
+
+    reach: dict[Cell, int]
+    spot: Cell | None = None
+    time: int = 0
+
+    def steps_to(self, cell: Cell) -> int | None:
+        if cell not in self.reach:
+            return None
+        return self.reach[cell] if self.spot is None else _manhattan(self.spot, cell)
+
+    def earliest(self, cells: list[Cell], edible_from: int) -> _Bite | None:
+        """The soonest this snake could bite one of `cells`, none of them
+        edible before `edible_from` -- a snake that arrives early waits
+        beside it. None if it can reach none."""
+        bites = []
+        for cell in cells:
+            steps = self.steps_to(cell)
+            if steps is not None:
+                bites.append(_Bite(max(self.time + steps, edible_from + 1), cell))
+        return min(bites, key=lambda bite: bite.turn, default=None)
+
+    def having_eaten(self, cell: Cell, time: int) -> "_Runner":
+        return _Runner(self.reach, cell, time)
+
+
+@dataclass(frozen=True)
+class _Standing:
+    """Where the race stands between two digits: both runners, the turn
+    the last digit went on, and who took it."""
+
+    ours: _Runner
+    theirs: _Runner | None
+    edible_from: int = 0
+    we_ate_last: bool = False
+
+    @classmethod
+    def at_the_start(
+        cls, reach: dict[Cell, int], their_reach: dict[Cell, int] | None
+    ) -> "_Standing":
+        return cls(_Runner(reach), None if their_reach is None else _Runner(their_reach))
+
+    def first_digit_odds(self, cells: list[Cell]) -> float:
+        return _win_probability(*self._bites_for(cells))
+
+    def contest(self, cells: list[Cell], forced: bool | None) -> tuple[_Bite | None, bool]:
+        """Who takes the next digit and when: `forced` settles it, or
+        else whoever can bite first. A dead heat goes to whoever did
+        *not* take the previous digit -- they are the one waiting beside
+        this one while the eater is still moving off the last."""
+        mine, rival = self._bites_for(cells)
+        we_win = _ahead(mine, rival, ties_to_us=not self.we_ate_last) if forced is None else forced
+        return (mine if we_win else rival), we_win
+
+    def after(self, bite: _Bite, we_win: bool) -> "_Standing":
+        if we_win:
+            return _Standing(self.ours.having_eaten(bite.cell, bite.turn), self.theirs, bite.turn, True)
+        return _Standing(self.ours, self.theirs.having_eaten(bite.cell, bite.turn), bite.turn, False)
+
+    def _bites_for(self, cells: list[Cell]) -> tuple[_Bite | None, _Bite | None]:
+        mine = self.ours.earliest(cells, self.edible_from)
+        rival = None if self.theirs is None else self.theirs.earliest(cells, self.edible_from)
+        return mine, rival
+
+
+@dataclass(frozen=True)
+class _Outcome:
+    cells: tuple[Cell, ...]
+    value: float
+
+
+def _race(
+    order: tuple[int, ...],
     digits: dict[Cell, int],
-    used: set[Cell],
-    reach: dict[Cell, int],
-) -> Cell | None:
-    candidates = [
-        cell
-        for cell, value in digits.items()
-        if value == digit and cell not in used and cell in reach
-    ]
-    return min(candidates, key=lambda cell: _manhattan(origin, cell), default=None)
+    standing: _Standing,
+    decay: float | None,
+    first_to_us: bool,
+) -> _Outcome:
+    """Play the window out with the first digit going to whichever side
+    `first_to_us` says, and sum up what the bites we take are worth."""
+    decay = DEFAULT_DECAY if decay is None else decay
+    cells, value = [], 0.0
+    for digit, bite in _our_bites(order, digits, standing, first_to_us):
+        value += digit * CORRECT_DIGIT_POINTS * decay ** bite.turn
+        cells.append(bite.cell)
+    return _Outcome(tuple(cells), value)
+
+
+def _our_bites(order: tuple[int, ...], digits: dict[Cell, int], standing: _Standing, first_to_us: bool):
+    """The (digit, bite) pairs that fall to us, in order, as the race
+    plays out digit by digit. Stops at the first digit nobody can reach."""
+    for index, digit in enumerate(order):
+        bite, we_win = standing.contest(_cells_of(digits, digit), first_to_us if index == 0 else None)
+        if bite is None:
+            return
+        if we_win:
+            yield digit, bite
+        standing = standing.after(bite, we_win)
+
+
+def _ahead(mine: _Bite | None, rival: _Bite | None, ties_to_us: bool) -> bool:
+    if mine is None:
+        return False
+    if rival is None or mine.turn < rival.turn:
+        return True
+    return ties_to_us and mine.turn == rival.turn
+
+
+def _win_probability(mine: _Bite | None, rival: _Bite | None) -> float:
+    """How likely we are to take the first digit, from the two arrival
+    turns. Certain when only one side can reach it at all."""
+    if mine is None:
+        return 0.0
+    if rival is None:
+        return 1.0
+    margin = (rival.turn - mine.turn - 0.5) / RACE_SOFTNESS
+    return 1.0 / (1.0 + math.exp(-max(-_LOGISTIC_LIMIT, min(_LOGISTIC_LIMIT, margin))))
+
+
+def _cells_of(digits: dict[Cell, int], digit: int) -> list[Cell]:
+    return [cell for cell, value in digits.items() if value == digit]
 
 
 def _manhattan(a: Cell, b: Cell) -> int:

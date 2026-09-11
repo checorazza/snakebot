@@ -1,7 +1,8 @@
-"""Planning a run of bites -- see game/chain.py.
+"""Planning a run of bites as a race -- see game/chain.py.
 
 Only the right digit moves the cycle, so a run has to open on the digit
-we already want; every link after it is a correct bite.
+we already want; every link after it is a correct bite, and every link is
+one the opponent would not have got to first.
 """
 import unittest
 
@@ -11,6 +12,11 @@ from game.chain import Chain, best_chain
 def _reach(*cells) -> dict:
     """Distances from a head sitting at (0, 0), by row-major position."""
     return {cell: cell[0] + cell[1] for cell in cells}
+
+
+def _reach_from(head: tuple, *cells) -> dict:
+    """Manhattan distances from `head` to each of `cells`."""
+    return {cell: abs(cell[0] - head[0]) + abs(cell[1] - head[1]) for cell in cells}
 
 
 class BestChainTest(unittest.TestCase):
@@ -95,11 +101,130 @@ class BestChainTest(unittest.TestCase):
         self.assertEqual(len(chain.cells), len(set(chain.cells)))
 
 
+class RaceTest(unittest.TestCase):
+    """The cycle is shared, so every digit is a race: the chain holds the
+    bites we get to first, and a digit the opponent will beat us to is
+    worth nothing however near it is -- what it is worth is being first
+    to the one after it, which is already on the board."""
+
+    def test_a_digit_the_opponent_is_much_nearer_to_is_not_ours(self):
+        digits = {(0, 8): 4, (0, 2): 5}
+        ours = _reach((0, 8), (0, 2))                 # 8 steps to the 4, 2 to the 5
+        theirs = _reach_from((0, 9), (0, 8), (0, 2))  # 1 step to the 4
+
+        chain = best_chain(digits, wanted=4, reach=ours, their_reach=theirs)
+
+        self.assertEqual(chain.cells, ((0, 2),))
+        self.assertEqual(chain.target, (0, 2))
+
+    def test_the_lost_digit_still_pays_a_little_for_closing_in(self):
+        # Real opponents hesitate: two steps behind is not nothing, and
+        # one step behind is worth more than two.
+        digits = {(0, 3): 4}
+        theirs = _reach_from((0, 4), (0, 3))  # they are one step away
+        two_behind = best_chain(digits, 4, _reach_from((0, 0), (0, 3)), their_reach=theirs)
+        one_behind = best_chain(digits, 4, _reach_from((0, 1), (0, 3)), their_reach=theirs)
+
+        self.assertGreater(two_behind.value, 0.0)
+        self.assertGreater(one_behind.value, two_behind.value)
+
+    def test_a_dead_heat_goes_to_the_opponent(self):
+        # The position is judged with them to move, so level is behind.
+        digits = {(0, 3): 4}
+        ours = _reach_from((0, 0), (0, 3))
+        theirs = _reach_from((0, 6), (0, 3))
+        alone = best_chain(digits, 4, ours)
+        contested = best_chain(digits, 4, ours, their_reach=theirs)
+
+        self.assertEqual(contested.cells, ())
+        self.assertLess(contested.value, alone.value / 2)
+
+    def test_being_a_step_ahead_reads_as_ours(self):
+        digits = {(0, 3): 4}
+        ours = _reach_from((0, 0), (0, 3))
+        theirs = _reach_from((0, 7), (0, 3))
+        alone = best_chain(digits, 4, ours)
+        contested = best_chain(digits, 4, ours, their_reach=theirs)
+
+        self.assertEqual(contested.cells, ((0, 3),))
+        self.assertGreater(contested.value, alone.value / 2)
+
+    def test_the_next_digit_becomes_edible_only_once_the_first_is_taken(self):
+        # We stand beside the 5 but the opponent needs six moves to reach
+        # the 4, so the 5 is worth less than a bite we could take now.
+        digits = {(5, 5): 4, (0, 1): 5}
+        ours = _reach((0, 1), (5, 5))
+        theirs = _reach_from((5, 11), (5, 5), (0, 1))
+        waiting = best_chain(digits, 4, ours, their_reach=theirs)
+        prompt = best_chain({(0, 1): 5}, 5, _reach((0, 1)))
+
+        self.assertEqual(waiting.cells, ((0, 1),))
+        self.assertLess(waiting.value, prompt.value)
+
+    def test_arriving_early_beside_the_next_digit_earns_nothing_extra(self):
+        # The opponent will take the 4 in six moves whatever we do, so the
+        # 5 can't be bitten before turn seven from two steps off or from
+        # four. Paying for the early arrival sent the bot to wait beside
+        # the next digit instead of racing for this one -- see
+        # game/chain.py.
+        theirs = _reach_from((5, 11), (5, 5), (0, 2))
+        near = best_chain({(5, 5): 4, (0, 2): 5}, 4, _reach((0, 2), (5, 5)), their_reach=theirs)
+        far = best_chain({(5, 5): 4, (0, 4): 5}, 4, _reach((0, 4), (5, 5)),
+                         their_reach=_reach_from((5, 11), (5, 5), (0, 4)))
+
+        self.assertAlmostEqual(near.value, far.value)
+
+    def test_after_their_bite_a_dead_heat_for_the_next_digit_is_ours(self):
+        # They take the 4 on the far side; we and they then both need one
+        # step to the 5 -- but we are already waiting beside it while they
+        # are still on the 4, so it is ours.
+        digits = {(9, 9): 4, (0, 1): 5}
+        ours = _reach((0, 1), (9, 9))
+        theirs = _reach_from((9, 8), (9, 9), (0, 1))
+        theirs[(0, 1)] = 1  # pretend the 5 is a single step from the 4 for them
+
+        chain = best_chain(digits, 4, ours, their_reach=theirs)
+
+        self.assertEqual(chain.cells, ((0, 1),))
+
+    def test_an_opponent_who_cannot_reach_the_digit_is_no_race(self):
+        digits = {(0, 3): 4}
+        ours = _reach((0, 3))
+
+        self.assertEqual(
+            best_chain(digits, 4, ours, their_reach={}).value,
+            best_chain(digits, 4, ours).value,
+        )
+
+    def test_the_target_is_the_edible_digit_when_we_are_expected_to_win_nothing(self):
+        digits = {(0, 3): 4}
+        ours = _reach((0, 3))
+        theirs = _reach_from((0, 4), (0, 3))
+
+        chain = best_chain(digits, 4, ours, their_reach=theirs)
+
+        self.assertEqual(chain.cells, ())
+        self.assertEqual(chain.target, (0, 3))
+
+    def test_a_reachable_later_digit_keeps_food_in_play_when_the_first_is_walled_off(self):
+        digits = {(0, 3): 4, (0, 1): 5}
+
+        chain = best_chain(digits, 4, _reach((0, 1)))
+
+        self.assertIsNotNone(chain)
+        self.assertEqual(chain.target, (0, 1))
+
+
 class ChainTest(unittest.TestCase):
     def test_the_target_is_the_bite_to_head_for(self):
         chain = Chain(cells=((1, 2), (3, 4)), value=10.0)
 
         self.assertEqual(chain.target, (1, 2))
+
+    def test_an_empty_chain_points_at_its_fallback(self):
+        chain = Chain(cells=(), value=0.0, fallback=(5, 6))
+
+        self.assertEqual(chain.target, (5, 6))
 
 
 if __name__ == "__main__":
