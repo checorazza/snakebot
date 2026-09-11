@@ -13,15 +13,13 @@ places (`bot.strategy`, `bot.tactics`, `game.analysis`). This module is
 now the single place that setup lives.
 
 The wrong-digit filter belongs here, at the discard, rather than in any
-one tactic, because only one tactic looks at food at all. `bot.tactics`
-reaches its food tier when there is a digit worth going for; the digit we
-are allowed to eat is absent from the board better than a third of the
-time, and the survival and territory tiers that take over in that case
-have never had a reason to know food exists. Left to themselves they walk
-over a -500 digit for a cell of extra room -- 2.0 wrong bites a game
-against 2.3 right ones, in a 100-game arena run. Filtering the candidate
-list once, here, makes every tactic decline the trap without any of them
-having to learn what a digit is.
+one tactic, because only one tactic looks at food at all. The escape,
+attack, survival and territory tiers of `bot.tactics` have never had a
+reason to know food exists, and left to themselves they walk over a -500
+digit for a cell of extra room -- 2.0 wrong bites a game against 2.3
+right ones, in a 100-game arena run. Filtering the candidate list once,
+here, makes every tactic decline the trap without any of them having to
+learn what a digit is.
 """
 from __future__ import annotations
 
@@ -47,7 +45,6 @@ class SafetyContext:
     blocked: frozenset[tuple[int, int]]
     contested: frozenset[tuple[int, int]] = frozenset()
     wanted: int = FIRST_WANTED
-    their_wanted: int = FIRST_WANTED
 
     @property
     def safe_moves(self) -> list[Direction]:
@@ -114,7 +111,6 @@ class SafetyContext:
             blocked=blocked,
             contested=_contested_cells(board, opponent, blocked),
             wanted=state.wanted,
-            their_wanted=state.their_wanted,
         )
 
 

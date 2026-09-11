@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 
 from game.board import Board
 from game.direction import Direction
@@ -10,11 +11,14 @@ def _row(content: str, width: int = 15) -> str:
     return "|" + content.ljust(width) + "|"
 
 
-def _state(board: Board, side: str = "A", wanted: int = 1) -> TurnState:
-    return TurnState(
-        game_id="g_1", turn_token="t_1", board=board, side=side,
-        score_1=0, score_2=0, wanted=wanted,
-    )
+def _state(board: Board, side: str = "A") -> TurnState:
+    return TurnState(game_id="g_1", turn_token="t_1", board=board, side=side, score_1=0, score_2=0)
+
+
+def _with_wanted(context: SafetyContext, wanted: int) -> SafetyContext:
+    """The edible digit is read off the board, so a test that wants a
+    particular one says so directly rather than doctoring the board."""
+    return replace(context, wanted=wanted)
 
 
 class ForTurnTest(unittest.TestCase):
@@ -64,17 +68,13 @@ class SafeMovesTest(unittest.TestCase):
         self.assertCountEqual(context.safe_moves, [Direction.LEFT, Direction.RIGHT])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class WrongDigitTest(unittest.TestCase):
     """Only one digit may be eaten; the rest cost 500, so they are struck
     off the candidate list -- but never at the price of a legal move."""
 
     def _context(self, rows, wanted=1):
         board = Board.parse("\n".join(rows))
-        return SafetyContext.for_turn(_state(board, wanted=wanted))
+        return _with_wanted(SafetyContext.for_turn(_state(board)), wanted)
 
     def test_a_move_onto_a_digit_we_do_not_want_is_dropped(self):
         # RIGHT eats a 4 while we want the 1; LEFT and DOWN are clean.
@@ -162,3 +162,7 @@ class UncontestedMovesTest(unittest.TestCase):
 
         self.assertEqual(context.safe_moves, [Direction.DOWN])
         self.assertEqual(context.uncontested_moves, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
