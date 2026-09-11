@@ -4,6 +4,7 @@ import random
 import unittest
 
 from game.direction import Direction
+from game.sequence import following, window_start
 from training.arena import (
     DEATH_PENALTY,
     FOOD_ON_BOARD,
@@ -18,6 +19,12 @@ from training.arena import (
     play,
     run_match,
 )
+
+
+def _towards(game: SnakeGame, cell: tuple[int, int]) -> Direction:
+    """A direction stepping A's head straight onto `cell`."""
+    game.bodies["A"] = [(cell[0] + 1, cell[1]), (cell[0] + 2, cell[1])]
+    return Direction.UP
 
 
 def _game(seed: int = 0, rows: int = 15, cols: int = 15) -> SnakeGame:
@@ -136,51 +143,67 @@ class SnakeGameMoveTest(unittest.TestCase):
     def test_eating_the_wanted_digit_grows_us_and_pays_the_digit(self):
         game = _game()
         game.food = {(2, 2): 3}
-        game.wanted["A"] = 3
+        game.wanted = 3
 
         game.apply("A", Direction.DOWN)
 
         self.assertEqual(game.length("A"), 4)
         self.assertEqual(game.scores["A"], 300)
 
-    def test_eating_the_wanted_digit_moves_the_cycle_on(self):
+    def test_eating_the_wanted_digit_moves_the_shared_cycle_on(self):
         game = _game()
         game.food = {(2, 2): 3}
-        game.wanted["A"] = 3
+        game.wanted = 3
 
         game.apply("A", Direction.DOWN)
 
-        self.assertEqual(game.wanted["A"], 4)
-        self.assertEqual(game.wanted["B"], 1)  # the other side is on its own cycle
+        # One cycle, not two: B is now after the 4 as well.
+        self.assertEqual(game.wanted, 4)
 
     def test_nine_wraps_back_round_to_one(self):
         game = _game()
         game.food = {(2, 2): 9}
-        game.wanted["A"] = 9
+        game.wanted = 9
 
         game.apply("A", Direction.DOWN)
 
         self.assertEqual(game.scores["A"], 900)
-        self.assertEqual(game.wanted["A"], 1)
+        self.assertEqual(game.wanted, 1)
 
     def test_eating_the_wrong_digit_costs_five_hundred(self):
         game = _game()
         game.food = {(2, 2): 7}
-        game.wanted["A"] = 2
+        game.wanted = 2
 
         game.apply("A", Direction.DOWN)
 
         self.assertEqual(game.scores["A"], -500)
         self.assertEqual(game.length("A"), 4)  # swallowed all the same
 
-    def test_eaten_food_is_replaced_the_same_turn(self):
+    def test_the_run_slides_on_and_the_board_still_holds_five(self):
+        # The digit five places ahead of the new start turns up, so the
+        # board is always five consecutive values -- as every logged
+        # frame is.
         game = _game()
-        game.food = {(2, 2): 1}
+        start = game.wanted
+
+        game.apply("A", _towards(game, next(c for c, d in game.food.items() if d == start)))
+
+        self.assertEqual(len(game.food), FOOD_ON_BOARD)
+        self.assertEqual(window_start(set(game.food.values())), following(start))
+
+    def test_a_wrong_digit_is_put_back_rather_than_consumed(self):
+        # The piece isn't cleared: the same value reappears elsewhere and
+        # the run is left exactly as it was.
+        game = _game()
+        game.food = {(2, 2): 7}
+        game.wanted = 2
 
         game.apply("A", Direction.DOWN)
 
-        self.assertEqual(len(game.food), FOOD_ON_BOARD)
+        self.assertEqual(sorted(game.food.values()), [7])
         self.assertNotIn((2, 2), game.food)
+        self.assertEqual(game.wanted, 2)
 
     def test_walking_off_the_board_kills(self):
         game = _game()

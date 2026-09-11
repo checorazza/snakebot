@@ -8,11 +8,14 @@ challenge documentation, which doesn't spell the Snake variant out:
   necessarily square, with exactly five food on it at all times -- a
   piece that gets eaten is replaced the same turn, so the count never
   moves.
-* Food is numbered 1-9 and only one digit is edible at a time, per side:
-  the one after the digit that side last ate, wrapping 9 back to 1. The
-  right digit pays `digit * 100`; any other costs 500. See `game.sequence`
-  -- and note that each side is on its own cycle, so the piece one snake
-  wants is usually worthless to the other.
+* The five pieces are always five *consecutive* digits, counting 1..9 and
+  wrapping -- `12345`, `45678`, `89123`. The edible one is the digit that
+  run starts at, so the board states it outright, and there is a single
+  shared cycle: whoever takes it banks `digit * 100` and slides the run on
+  by one for *both* snakes, so a fresh digit five places ahead appears.
+  Taking any of the other four costs 500, moves nothing, and doesn't even
+  consume the piece -- the same value reappears elsewhere. All of it read
+  off 26 logged matches; see `game.sequence`.
 * Both snakes start three cells long and point at each other: A on row 1
   with its head at column 2, B on the second-to-last row with its head
   three columns from the right. On 15x15 that is exactly the (1,2) and
@@ -50,7 +53,7 @@ from dataclasses import dataclass, field
 from bot.strategy import GreedyStrategy, LookaheadStrategy, Strategy, TrapDetectionStrategy
 from bot.tactics import TacticalStrategy
 from game.direction import Direction, step
-from game.sequence import FIRST_WANTED, after_eating, score_for
+from game.sequence import FIRST_WANTED, after_eating, following, score_for
 from game.state import TurnState
 
 # Each dimension is drawn independently per match, so games are played on
@@ -60,7 +63,15 @@ MIN_SIDE = 12
 MAX_SIDE = 20
 
 FOOD_ON_BOARD = 5
-DIGITS = range(1, 10)
+
+
+def following_n(digit: int, times: int) -> int:
+    """`times` steps along the cycle from `digit`."""
+    for _ in range(times):
+        digit = following(digit)
+    return digit
+
+
 TOTAL_MOVES = 300
 
 TURN_POINTS = 1
@@ -89,7 +100,7 @@ class SnakeGame:
     bodies: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
     scores: dict[str, int] = field(default_factory=lambda: {"A": 0, "B": 0})
     food: dict[tuple[int, int], int] = field(default_factory=dict)
-    wanted: dict[str, int] = field(default_factory=lambda: {"A": FIRST_WANTED, "B": FIRST_WANTED})
+    wanted: int = FIRST_WANTED  # shared by both snakes
     remaining: int = TOTAL_MOVES
     dead: str | None = None
 
@@ -97,7 +108,8 @@ class SnakeGame:
         self.rows = self.rows or self.rng.randint(MIN_SIDE, MAX_SIDE)
         self.cols = self.cols or self.rng.randint(MIN_SIDE, MAX_SIDE)
         self.bodies = _starting_bodies(self.rows, self.cols)
-        self._replenish_food()
+        for offset in range(FOOD_ON_BOARD):
+            self._place(following_n(FIRST_WANTED, offset))
 
     @property
     def board_size(self) -> str:
@@ -131,8 +143,6 @@ class SnakeGame:
                 "score_2": self.scores["B"],
                 "remaining_moves": self.remaining,
                 "board_size": self.board_size,
-                "next_digit": self.wanted[side],
-                "their_next_digit": self.wanted[_OTHER[side]],
             }
         )
 
@@ -155,10 +165,15 @@ class SnakeGame:
         if eaten is None:
             self.scores[side] += TURN_POINTS
             return
-        self.scores[side] += score_for(eaten, self.wanted[side])
-        self.wanted[side] = after_eating(eaten, self.wanted[side])
+        self.scores[side] += score_for(eaten, self.wanted)
         del self.food[head]
-        self._replenish_food()
+        if eaten == self.wanted:
+            # the run slides on for both of us, and the digit five places
+            # ahead of the new start turns up somewhere
+            self.wanted = after_eating(eaten, self.wanted)
+            self._place(following_n(self.wanted, FOOD_ON_BOARD - 1))
+        else:
+            self._place(eaten)  # put the same value back somewhere else
 
     def _draw_snake(self, grid: list[list[str]], side: str) -> None:
         for row, col in self.bodies[side][1:]:
@@ -166,11 +181,11 @@ class SnakeGame:
         head_row, head_col = self.bodies[side][0]
         grid[head_row][head_col] = side
 
-    def _replenish_food(self) -> None:
+    def _place(self, digit: int) -> None:
+        """Drop `digit` on a free cell."""
         free = self._free_cells()
-        self.rng.shuffle(free)
-        while len(self.food) < FOOD_ON_BOARD and free:
-            self.food[free.pop()] = self.rng.choice(DIGITS)
+        if free:
+            self.food[self.rng.choice(free)] = digit
 
     def _free_cells(self) -> list[tuple[int, int]]:
         taken = self.occupied | set(self.food)
