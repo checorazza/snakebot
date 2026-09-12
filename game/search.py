@@ -126,6 +126,8 @@ class Position:
     theirs: Body | None
     food: tuple[tuple[Cell, int], ...]  # (cell, digit), frozen so Position stays hashable
     wanted: int = FIRST_WANTED  # shared: one cycle, both snakes
+    their_delay: int = 0  # turns the opponent has stalled beside the digit (`game.hesitation`)
+    moves_left: int | None = None  # our moves left in the game; None for no horizon
 
     @property
     def blocked(self) -> frozenset[Cell]:
@@ -154,6 +156,8 @@ class Position:
             theirs=order_body(opponent.head, opponent.occupied) if opponent else None,
             food=tuple(sorted(context.board.food_digits().items())),
             wanted=context.wanted if wanted is None else wanted,
+            their_delay=context.their_delay,
+            moves_left=context.moves_left,
         )
 
     def replacing(self, **changes) -> "Position":
@@ -491,7 +495,10 @@ def _food_value(
     """
     if not position.food:
         return 0.0
-    chain = best_chain(position.digits, position.wanted, reach, decay, their_reach=theirs)
+    chain = best_chain(
+        position.digits, position.wanted, reach, decay,
+        their_reach=theirs, their_delay=position.their_delay, horizon=position.moves_left,
+    )
     return chain.value if chain else 0.0
 
 
