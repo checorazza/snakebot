@@ -35,6 +35,11 @@ class Strategy(ABC):
     def choose_direction(self, state: TurnState) -> Direction:
         """Return the direction to move for the given turn state."""
 
+    def forget(self, game_id: str) -> None:
+        """The game is over: drop whatever was being remembered about it.
+        Most strategies remember nothing between turns; `bot.tactics`'s
+        does (see `game.hesitation`)."""
+
 
 class GreedyStrategy(Strategy):
     """Avoids instant death and dead ends; otherwise races for food.
