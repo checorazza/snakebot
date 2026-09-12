@@ -215,6 +215,49 @@ allá de la hoja), así que la hoja lo pregunta directamente: cuántas celdas
 libres tiene nuestra cabeza, y cuántas de ésas no están pegadas a la cabeza
 del rival.
 
+### El rival que no come
+
+El modelo de carrera supone que una serpiente a dos pasos del dígito
+comestible lo va a morder al pasar. En diez partidas seguidas contra el mismo
+rival no lo hizo: se acercaba a dos o tres celdas del dígito y daba vueltas
+ahí durante cien turnos, comiéndolo —si lo comía— en las últimas jugadas. Y
+nosotros, prediciendo que lo iba a morder en cualquier momento, nos íbamos a
+esperar al lado del dígito siguiente. Dos de las diez terminaron 150-150 sin
+un solo mordisco de ninguno de los dos, y el resto con uno o dos por lado; en
+nueve de cada diez turnos el rival estaba más cerca del dígito comestible que
+nosotros, sin comer nada.
+
+[`game/hesitation.py`](../game/hesitation.py) guarda la única evidencia que
+lo resuelve: cuántos turnos seguidos lleva el rival a dos pasos o menos del
+mismo dígito comestible sin tomarlo. La carrera le suma esa cuenta a su
+llegada a ese dígito —y sólo a ése: cuando se lo coman la ventana se mueve y
+se lo vuelve a suponer corriendo—, así que una serpiente que lleva seis turnos
+quieta se supone que se queda seis más, y la carrera por el dígito se reabre.
+Un rival que corre acumula uno o dos turnos como mucho, que la carrera absorbe
+sin enterarse.
+
+Es lo único en el bot que recuerda algo entre turnos. Vive en
+`TacticalStrategy`, indexado por partida, y `SnakeBot` le pide olvidar cada
+partida cuando termina. La arena tiene un rival con ese hábito, `camper`
+([`training/camper.py`](../training/camper.py)), para poder medirlo: ninguna
+de las otras estrategias se queda quieta.
+
+Con eso solo no alcanzaba. Reabierta la carrera, un 1 a ocho pasos con el
+resto de la ventana veinte pasos más allá seguía valiendo 43 puntos más diez
+por el 2 —el descuento 0,9 compuesto a lo largo de la cadena—, y ningún
+término de territorio deja cruzar el tablero por eso: contra el `camper`
+quedaban ocho empates 150-150 de sesenta partidas. El descuento representa lo
+que el tiempo podría rendir en otra cosa, y mientras nadie come eso es nada,
+así que se afloja con el estancamiento del rival: cada `TEMPO_TURNS` (10)
+turnos quietos, el descuento por turno se reduce a la mitad, a un tercio, y
+así hacia el valor nominal. A diecinueve turnos quietos la misma corrida vale
+el triple, y el bot va a abrir la ventana. Un rival que corre acumula uno o
+dos turnos y no lo nota.
+
+Y la carrera se corta en el horizonte: un dígito que sólo podríamos morder
+después de que se acaben nuestras jugadas (`remaining_moves` cuenta las de
+los dos lados) no vale nada, ni lo que viene detrás.
+
 ### Lo que midió el cambio
 
 Arena, 200 partidas por fila con la semilla 1000, lados alternados. "Anterior"
@@ -239,6 +282,21 @@ nuestras contra las del rival.
 | Nuevo con territorio a 220 | 68,0% | +807 | 7,7 vs 6,2 | 10 / 5 |
 | **Nuevo con territorio a 110 vs `greedy`** | **85,5%** | **+1738** | 11,6 vs 9,2 | 4 / 19 |
 | Sólo el modelo de carrera, sin paredes ni salidas | 65,0% | +409 | 6,2 vs 5,1 | 12 / 4 |
+| Anterior vs `camper`, 60 partidas | 99,2% | +4148 | 8,2 vs 0,7 | 0 / 27 |
+| Nuevo con `game.hesitation` vs `camper`, 60 partidas | 93,3% | +2701 | 6,1 vs 0,3 | 0 / 5 |
+| Nuevo con `game.hesitation` vs anterior | 73,8% | +755 | 8,1 vs 6,7 | 12 / 3 |
+| Nuevo con `game.hesitation` vs `greedy` | 85,2% | +1673 | 11,6 vs 9,3 | 4 / 14 |
+| Ídem con `decay` 0,95 vs anterior | 72,5% | +550 | 6,4 vs 5,5 | 20 / 4 |
+| Ídem con `decay` 0,95 vs `camper`, 60 partidas | 82,5% | +1352 | 3,5 vs 0,3 | 0 / 4 |
+| Retardo sólo en el dígito actual, más tempo y horizonte, vs `camper` | 95,0% | +1621 | 4,1 vs 0,2 | 0 / 7 |
+| **Final** (retardo en toda la corrida, tempo, horizonte) vs `camper` | **98,3%** | **+3037** | 7,0 vs 0,4 | 0 / 5 |
+| Final sin tempo vs `camper` | 97,5% | +3151 | 7,1 vs 0,2 | 0 / 6 |
+| **Final vs `greedy`** | **89,5%** | **+1787** | 11,7 vs 9,2 | 6 / 17 |
+| **Final vs anterior** | **75,5%** | **+791** | 8,3 vs 6,8 | 8 / 3 |
+| Final sin tempo vs anterior | 73,5% | +744 | 8,2 vs 6,8 | 10 / 2 |
+
+El tempo queda: contra el `camper` elimina los empates (0 contra 3) y contra
+el anterior mide dos puntos mejor, ambos dentro del ruido pero del mismo lado.
 
 Las filas sin "territorio a" corren con el peso anterior, 55.
 

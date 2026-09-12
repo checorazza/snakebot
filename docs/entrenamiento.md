@@ -59,8 +59,10 @@ python -m training.arena tactical greedy --games 200
 ```
 
 Estrategias disponibles: `tactical` (la que juega en vivo), `greedy`, `trap`,
-`lookahead`. Los lados se alternan partida por medio para que ninguna se
-quede con la ventaja de mover primero.
+`lookahead` y `camper`, que se para a dos celdas del dígito comestible y no lo
+come —el hábito del rival de los logs de septiembre, ver
+[algoritmo.md](algoritmo.md)—. Los lados se alternan partida por medio para
+que ninguna se quede con la ventaja de mover primero.
 
 Salida:
 
