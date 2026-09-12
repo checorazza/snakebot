@@ -106,14 +106,35 @@ Cuesta unas 2,6 veces más tiempo, que sigue siendo nada.
 
 ### La evaluación
 
-Tres términos, todos en puntos, para que se puedan sumar a los +100 que vale
-una comida de verdad:
+Tres términos, todos en puntos, para que se puedan sumar a los `dígito × 100`
+que vale una comida de verdad:
 
 | Término | Peso | Qué mide |
 | --- | --- | --- |
-| Distancia al objetivo de comida | `STEP_COST = 6.0` por paso | Qué tan lejos quedamos de la comida que vale la pena |
-| Territorio | `TERRITORY_WEIGHT = 55.0` | Fracción del tablero que alcanzamos antes que el rival |
+| Comida | `FOOD_WEIGHT = 1.0` | Lo que valen los dígitos que vamos a ganar en la carrera por la ventana, cada uno descontado `0.90 ** turnos` ([`game/chain.py`](../game/chain.py), ver abajo) |
+| Territorio | `TERRITORY_WEIGHT = 110.0` | Fracción del tablero que alcanzamos antes que el rival |
 | Espacio | `SPACE_WEIGHT = 100.0` | Fracción de celdas que todavía alcanzamos |
+
+Y dos correcciones que no son términos sino lecturas del tablero:
+
+- **Los cuatro dígitos que no se pueden comer son paredes.** Nunca pisamos
+  uno mientras quede otra jugada, así que un bolsillo cuya única salida es un
+  dígito ajeno es un bolsillo. Si pagando los 500 se abre lugar suficiente, se
+  puntúa como la multa que es; si ni así alcanza, es la muerte de siempre.
+- **La salida que el rival puede pisar primero no es una salida.** La hoja se
+  evalúa con el rival por mover, así que cualquier celda pegada a su cabeza es
+  suya. Si a nuestra cabeza le queda una sola celda libre y es una de ésas,
+  vale `DEATH_SCORE`. Si nos queda a lo sumo una que el rival no pueda tomar
+  *y* al menos una que sí, es un pasillo por el que nos puede arrear, y cuesta
+  `CORRIDOR_WEIGHT`. Una sola salida con el rival lejos (el hueco entre
+  nuestro propio cuerpo y la pared) no cuenta: cobrarla mandó al bot a subir
+  por un borde justo hacia una sombra real.
+- **El lugar que contamos es el que nos queda después de su jugada.** La
+  verificación de bolsillo (menos celdas que cuerpo) se hace con las celdas
+  pegadas a la cabeza del rival como pared, la misma regla que
+  `SafetyContext.uncontested_moves` aplica en la raíz. Un bolsillo cuya única
+  boca es la celda que el rival está por pisar se lee como 138 celdas de
+  tablero con el flood fill simple, y como la muerte que es con ésta.
 
 Un bolsillo con menos celdas libres que celdas tiene nuestro cuerpo se puntúa
 como la muerte que es (`DEATH_SCORE = -1500`), escalado por qué tan cerca
@@ -124,6 +145,120 @@ El territorio pesa porque la comida aparece en una celda libre al azar: a lo
 largo de una partida, la porción de comida que le toca a una serpiente es
 aproximadamente su porción del tablero medida así. No es un desempate
 decorativo.
+
+### La carrera por la ventana de dígitos
+
+El tablero tiene siempre los próximos cinco dígitos, en orden, y el ciclo es
+uno solo: quien come el dígito comestible corre la ventana para los dos. La
+comida es entonces una carrera, y el término de comida la juega entera en
+[`game/chain.py`](../game/chain.py):
+
+1. Para cada dígito de la ventana, en orden, se calcula cuándo podría morderlo
+   cada serpiente: sus pasos hasta él (BFS desde la cabeza real; Manhattan
+   desde el último dígito que se comió), sin poder hacerlo antes de que el
+   anterior haya sido comido, así que quien llega temprano espera al lado.
+2. Se lo lleva quien pueda morderlo primero. Un empate va para quien *no*
+   comió el anterior: ése está esperando al lado mientras el otro todavía
+   está saliendo del dígito que acaba de comer.
+3. El que pierde se supone que usó ese tiempo para ir hacia el dígito
+   siguiente.
+4. El valor es la suma de los que nos llevamos nosotros, cada uno descontado
+   `decay ** turno`.
+
+El primer dígito es la excepción: no se decide, se pondera. Los dos planes
+—lo comemos nosotros, lo come el rival— se mezclan con la probabilidad de
+llegar primero, una logística en `(su llegada − la nuestra − 0.5) / 0.7`: un
+turno de ventaja lee dos a uno a favor, tres turnos es casi seguro, y el empate
+apenas en contra porque la posición se juzga con el rival por mover. Eso deja
+algo por ganar acercándose aunque se vaya perdiendo (los rivales dudan y se
+desvían) y manda al dígito siguiente cuando se va perdiendo por mucho.
+
+Lo que reemplaza, y por qué. El término anterior valuaba la corrida desde el
+dígito comestible con descuento `0.5 ** pasos`, sin mirar al rival. Ese
+descuento era lo bastante empinado como para que el bot no se comprometiera
+con rutas de cinco mordiscos, pero también dejaba al término sin gradiente
+más allá de seis o siete pasos: a diez pasos un 3 valía 0,20 puntos contra un
+territorio que se movía cinco por un paso al costado. En las derrotas de
+`logs/training data` el bot dio vueltas por las mismas cuatro o cinco celdas
+durante más de cien turnos con el dígito comestible a diez o quince pasos, sin
+comer nada: 150-249 en una partida completa, 448-150 en otra, con el rival
+haciendo lo mismo. Contra un bot que va derecho a la comida un término que
+sólo ve lo cercano cuesta poco; contra uno que corre bien cuesta la partida.
+
+Una tentación que se midió y no funciona: acreditar la llegada temprana, para
+que estar a dos pasos del *próximo* dígito valga más que estar a seis mientras
+el rival todavía va camino al actual. Parece el gradiente que falta y es una
+trampa: manda al bot a esperar al lado del dígito siguiente y, contra un rival
+que duda frente al actual, las dos serpientes se quedan quietas. En 200
+partidas contra la copia congelada del bot anterior, acreditar la mitad de la
+espera bajó nuestros mordiscos de 6,2 por partida a 4,8 y subió nuestras
+muertes de 19 a 32 (62% a 52% de victorias); acreditarla entera, 4,4
+mordiscos y 42 muertes. El dígito que hay que correr es el de adelante.
+
+### Los dígitos ajenos son paredes
+
+Muerte de arena (semilla 1008, 20x19): con el 3 comestible lejos y el 4 en la
+esquina superior derecha, el bot entró a la esquina a esperar al lado del 4,
+el rival cerró la única celda libre por debajo, y la única jugada que quedó fue
+el 4 mismo: una multa de 500 hacia un callejón de una celda. El flood fill
+había contado el 4 como salida todo el camino.
+
+### La salida que el flood fill no ve
+
+Dos de las tres primeras muertes de arena del bot con el modelo de carrera
+tenían la misma forma: corriendo por un borde con el rival una fila más
+adentro, cabeza a la altura de la nuestra, cada jugada forzada durante diez
+turnos hasta la pared. Flood fill y territorio leían la posición como buena
+todo el tiempo, porque el lugar *estaba*: lo que no estaba era la salida. La
+búsqueda no llega a verlo (la trampa se cierra dos jugadas del rival más
+allá de la hoja), así que la hoja lo pregunta directamente: cuántas celdas
+libres tiene nuestra cabeza, y cuántas de ésas no están pegadas a la cabeza
+del rival.
+
+### Lo que midió el cambio
+
+Arena, 200 partidas por fila con la semilla 1000, lados alternados. "Anterior"
+es una copia congelada del bot tal como jugaba antes del modelo de carrera
+(ver [entrenamiento.md](entrenamiento.md) por la receta). Muertes son
+nuestras contra las del rival.
+
+| Enfrentamiento | Victorias | Margen | Comida | Muertes |
+| --- | --- | --- | --- | --- |
+| Anterior vs `greedy` | 79,0% | +1130 | 6,7 vs 6,4 | 3 / 89 |
+| **Nuevo vs `greedy`** | **84,0%** | **+1605** | 11,7 vs 9,3 | 5 / 15 |
+| Nuevo vs anterior | **65,5%** | **+527** | 6,5 vs 5,4 | 14 / 4 |
+| Nuevo vs anterior, 400 partidas con semilla 2000 | 62,6% | +413 | 6,2 vs 5,1 | 26 / 3 |
+| Nuevo sin el término de pasillo (`CORRIDOR_WEIGHT = 0`) | 64,5% | +484 | 6,5 vs 5,3 | 15 / 4 |
+| Nuevo con pasillo a 80 | 65,5% | +497 | 6,5 vs 5,4 | 13 / 4 |
+| Nuevo con espacio a 200 | 66,0% | +519 | 6,5 vs 5,4 | 13 / 3 |
+| Nuevo con `decay` 0,95 | 63,7% | +359 | 5,1 vs 4,2 | 25 / 0 |
+| Nuevo con `decay` 0,80 | 59,5% | +328 | 7,0 vs 5,9 | 18 / 1 |
+| **Nuevo con territorio a 110** (el valor final) | **71,0%** | **+660** | 7,1 vs 5,9 | 9 / 1 |
+| Territorio a 110, 400 partidas con semilla 2000 | 64,2% | +514 | 6,8 vs 5,6 | 22 / 4 |
+| Nuevo con territorio a 165 | 68,8% | +659 | 7,5 vs 6,3 | 9 / 2 |
+| Nuevo con territorio a 220 | 68,0% | +807 | 7,7 vs 6,2 | 10 / 5 |
+| **Nuevo con territorio a 110 vs `greedy`** | **85,5%** | **+1738** | 11,6 vs 9,2 | 4 / 19 |
+| Sólo el modelo de carrera, sin paredes ni salidas | 65,0% | +409 | 6,2 vs 5,1 | 12 / 4 |
+
+Las filas sin "territorio a" corren con el peso anterior, 55.
+
+Contra `greedy` el bot anterior ganaba sobre todo porque `greedy` se mataba
+solo (89 muertes); el nuevo gana comiendo casi el doble y dejando al rival
+comer menos. Contra sí mismo, el margen de +660 son unos seis mordiscos por
+partida. Las tres variantes del pasillo están dentro del ruido entre sí; 40
+queda por tener el mejor margen.
+
+El territorio fue la única perilla que movió la aguja fuera del ruido: de 110
+para arriba forma una meseta (68-71% de victorias, margen +660 a +807) en la
+que el bot come *más* cuanto más pesa el término, porque dominar terreno es
+estar bien parado para los dígitos que vienen. Se deja 110, el medio de la
+meseta y el valor con menos muertes. La lectura anterior —que subir el
+territorio de 55 era malo— se hizo con el término de comida de descuento 0,5,
+que más allá de seis pasos valía unos pocos puntos y cualquier término lo
+tapaba; el de carrera vale cientos y se defiende solo.
+
+El costo sigue en el mismo orden: 11,3 ms por turno de promedio y 23 ms en el
+peor caso sobre los 1427 turnos reales de los logs.
 
 ### La respuesta del rival
 
@@ -216,3 +351,6 @@ arena contra las demás estrategias del repositorio.
 | Relajar el requisito de espacio sobre el final de la partida | Sin efecto |
 | Filtro de supervivencia más profundo antes de comprometerse | Habría salvado 1 de 16 muertes reales: no paga su costo |
 | Reajustar el peso de territorio (0,15 a 0,85) | Todo dentro del ruido |
+| Acreditar la llegada temprana al dígito siguiente en la carrera | **Peor**: menos comida y más muertes, ver arriba |
+| Restar la corrida del rival del término de comida | El bot deja de comer: el término cambia de signo justo cuando anotamos |
+| Espacio a 200 con el modelo de carrera | Dentro del ruido (51,7% contra 52,2%) |

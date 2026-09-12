@@ -101,6 +101,14 @@ que se leyó como "esta capa no aporta nada".
 La forma correcta: copiar el código base a un paquete con otro nombre
 (`curbot`/`curgame`) para que sea inmune a los parches, y comparar contra eso.
 
+Receta que se usó para el modelo de carrera: copiar `bot/` y `game/` a
+`frozenbot/` y `frozengame/` fuera del repositorio, reescribir los imports
+(`from game.` → `from frozengame.`, `from bot.` → `from frozenbot.`) y armar
+un script que registre `frozenbot.tactics.TacticalStrategy` como rival en
+`run_match`. Los parámetros del bot nuevo se pasan por el constructor de
+`ThreePlySearch`, o parcheando las constantes de `game.chain`, que la copia
+congelada no ve.
+
 ### 3. La arena no es el campeonato
 
 Los rivales de la arena son las otras estrategias de este repositorio. Sirven

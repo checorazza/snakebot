@@ -46,7 +46,8 @@ Entre sus principales funcionalidades se encuentran:
 - Detección de trampas.
 - Cálculo de territorio alcanzable.
 - Búsqueda de caminos mínimos.
-- Competencia por comida.
+- Competencia por comida: la carrera por la ventana de cinco dígitos se
+  simula completa, y el bot corre por el dígito que puede ganar.
 - Predicción aproximada de supervivencia.
 - Ataque basado en reducción del espacio del oponente.
 - Estrategia territorial.
