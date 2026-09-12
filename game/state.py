@@ -16,12 +16,24 @@ class TurnState:
     score_1: int
     score_2: int
     remaining_moves: int = 0
+    # How many consecutive turns the opponent has spent within reach of the
+    # edible digit without taking it -- the one fact about a game that has
+    # to be carried between turns (`game.hesitation`). The payload doesn't
+    # say it; `bot.tactics.TacticalStrategy` fills it in before deciding.
+    their_delay: int = 0
 
     @property
     def wanted(self) -> int:
         """The digit that may be eaten -- the start of the run of five the
         board holds. Shared with the opponent: one cycle, not two."""
         return wanted_from(self.board)
+
+    @property
+    def moves_left(self) -> int | None:
+        """How many more moves we get: `remaining_moves` counts both
+        sides' moves and we are about to make one of them. None when the
+        payload didn't say (a hand-built state), meaning no horizon."""
+        return (self.remaining_moves + 1) // 2 if self.remaining_moves > 0 else None
 
     @classmethod
     def from_event_data(cls, data: dict) -> "TurnState":
