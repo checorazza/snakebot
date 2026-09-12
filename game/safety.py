@@ -45,6 +45,8 @@ class SafetyContext:
     blocked: frozenset[tuple[int, int]]
     contested: frozenset[tuple[int, int]] = frozenset()
     wanted: int = FIRST_WANTED
+    their_delay: int = 0  # see `TurnState.their_delay`
+    moves_left: int | None = None  # see `TurnState.moves_left`
 
     @property
     def safe_moves(self) -> list[Direction]:
@@ -111,6 +113,8 @@ class SafetyContext:
             blocked=blocked,
             contested=_contested_cells(board, opponent, blocked),
             wanted=state.wanted,
+            their_delay=state.their_delay,
+            moves_left=state.moves_left,
         )
 
 
