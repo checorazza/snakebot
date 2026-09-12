@@ -73,6 +73,17 @@ RACE_SOFTNESS = 0.7
 # 62% to 52%); crediting all of it, 4.4 bites and 42 deaths. The digit in
 # front of us is the one to race for.
 
+# The discount stands for what else the time could earn -- digits the
+# opponent takes meanwhile, digits that appear nearer -- and while nobody
+# is eating, that is nothing. Once the opponent has stalled beside the
+# edible digit for this many turns (`game.hesitation`) the discount per
+# turn is halved, and it keeps easing the longer they stall: at 0.90 a
+# 1 eight steps off with the rest of the window twenty steps beyond it
+# is worth 43 points plus ten for the 2, which no territory term lets
+# the bot cross a board for; at nineteen stalled turns the same run is
+# worth three times that, and the bot goes and opens the window.
+TEMPO_TURNS = 10
+
 # Largest logistic argument worth evaluating; past it the answer is 0 or 1
 # to machine precision, and exp would overflow long before a board's
 # longest path could get it there.
@@ -102,21 +113,36 @@ def best_chain(
     reach: dict[Cell, int],
     decay: float | None = None,
     their_reach: dict[Cell, int] | None = None,
+    their_delay: int = 0,
+    horizon: int | None = None,
 ) -> Chain | None:
     """What the board's food is worth to us, or None when we can reach
     none of the five digits at all -- walled off behind a body.
 
     `reach`/`their_reach` are BFS distances from each head; `their_reach`
     None means there is no opponent, and the race is ours alone.
+    `their_delay` is how many turns the opponent has already spent beside
+    the edible digit without taking it (`game.hesitation`), and is added
+    to their arrival at every digit of the window: a snake that has sat
+    out the current digit is expected to sit out the next ones too. It
+    was applied to the current digit alone at first, and that made
+    standing beside it worth more than eating it -- the run was priced
+    with the opponent stalled while the digit was on the board, and with
+    them racing at full speed the moment we had taken it, so the promise
+    outweighed the bite and the bot hovered next to the digit for a
+    hundred turns. `horizon` is how many moves we have left in the game;
+    a bite we could only take after that is worth nothing, and so is
+    everything behind it.
     """
     order = window_order(wanted)
     reachable = _reachable(order, digits, reach)
     if not reachable:
         return None
-    standing = _Standing.at_the_start(reach, their_reach)
+    standing = _Standing.at_the_start(reach, their_reach, their_delay)
     odds = standing.first_digit_odds(_cells_of(digits, order[0]))
-    win = _race(order, digits, standing, decay, first_to_us=True)
-    lose = _race(order, digits, standing, decay, first_to_us=False)
+    decay = _tempo_decay(DEFAULT_DECAY if decay is None else decay, their_delay)
+    win = _race(order, digits, standing, decay, horizon, first_to_us=True)
+    lose = _race(order, digits, standing, decay, horizon, first_to_us=False)
     likelier = win if odds >= 0.5 else lose
     return Chain(
         cells=likelier.cells,
@@ -158,15 +184,16 @@ class _Runner:
             return None
         return self.reach[cell] if self.spot is None else _manhattan(self.spot, cell)
 
-    def earliest(self, cells: list[Cell], edible_from: int) -> _Bite | None:
+    def earliest(self, cells: list[Cell], edible_from: int, delay: int = 0) -> _Bite | None:
         """The soonest this snake could bite one of `cells`, none of them
         edible before `edible_from` -- a snake that arrives early waits
-        beside it. None if it can reach none."""
+        beside it -- and not before `delay` more turns of dawdling. None
+        if it can reach none."""
         bites = []
         for cell in cells:
             steps = self.steps_to(cell)
             if steps is not None:
-                bites.append(_Bite(max(self.time + steps, edible_from + 1), cell))
+                bites.append(_Bite(max(self.time + steps + delay, edible_from + 1), cell))
         return min(bites, key=lambda bite: bite.turn, default=None)
 
     def having_eaten(self, cell: Cell, time: int) -> "_Runner":
@@ -182,12 +209,17 @@ class _Standing:
     theirs: _Runner | None
     edible_from: int = 0
     we_ate_last: bool = False
+    # Turns the opponent is expected to keep stalling before each digit;
+    # carried through `after`, since a snake that has sat out one digit
+    # is expected to sit out the next (see `best_chain`).
+    their_delay: int = 0
 
     @classmethod
     def at_the_start(
-        cls, reach: dict[Cell, int], their_reach: dict[Cell, int] | None
+        cls, reach: dict[Cell, int], their_reach: dict[Cell, int] | None, their_delay: int = 0
     ) -> "_Standing":
-        return cls(_Runner(reach), None if their_reach is None else _Runner(their_reach))
+        theirs = None if their_reach is None else _Runner(their_reach)
+        return cls(_Runner(reach), theirs, their_delay=their_delay)
 
     def first_digit_odds(self, cells: list[Cell]) -> float:
         return _win_probability(*self._bites_for(cells))
@@ -203,13 +235,16 @@ class _Standing:
 
     def after(self, bite: _Bite, we_win: bool) -> "_Standing":
         if we_win:
-            return _Standing(self.ours.having_eaten(bite.cell, bite.turn), self.theirs, bite.turn, True)
-        return _Standing(self.ours, self.theirs.having_eaten(bite.cell, bite.turn), bite.turn, False)
+            ours, theirs = self.ours.having_eaten(bite.cell, bite.turn), self.theirs
+        else:
+            ours, theirs = self.ours, self.theirs.having_eaten(bite.cell, bite.turn)
+        return _Standing(ours, theirs, bite.turn, we_win, self.their_delay)
 
     def _bites_for(self, cells: list[Cell]) -> tuple[_Bite | None, _Bite | None]:
         mine = self.ours.earliest(cells, self.edible_from)
-        rival = None if self.theirs is None else self.theirs.earliest(cells, self.edible_from)
-        return mine, rival
+        if self.theirs is None:
+            return mine, None
+        return mine, self.theirs.earliest(cells, self.edible_from, self.their_delay)
 
 
 @dataclass(frozen=True)
@@ -222,29 +257,49 @@ def _race(
     order: tuple[int, ...],
     digits: dict[Cell, int],
     standing: _Standing,
-    decay: float | None,
+    decay: float,
+    horizon: int | None,
     first_to_us: bool,
 ) -> _Outcome:
     """Play the window out with the first digit going to whichever side
     `first_to_us` says, and sum up what the bites we take are worth."""
-    decay = DEFAULT_DECAY if decay is None else decay
     cells, value = [], 0.0
-    for digit, bite in _our_bites(order, digits, standing, first_to_us):
+    for digit, bite in _our_bites(order, digits, standing, horizon, first_to_us):
         value += digit * CORRECT_DIGIT_POINTS * decay ** bite.turn
         cells.append(bite.cell)
     return _Outcome(tuple(cells), value)
 
 
-def _our_bites(order: tuple[int, ...], digits: dict[Cell, int], standing: _Standing, first_to_us: bool):
+def _our_bites(
+    order: tuple[int, ...],
+    digits: dict[Cell, int],
+    standing: _Standing,
+    horizon: int | None,
+    first_to_us: bool,
+):
     """The (digit, bite) pairs that fall to us, in order, as the race
-    plays out digit by digit. Stops at the first digit nobody can reach."""
-    for index, digit in enumerate(order):
-        bite, we_win = standing.contest(_cells_of(digits, digit), first_to_us if index == 0 else None)
-        if bite is None:
+    plays out digit by digit. Stops at the first digit nobody can reach,
+    or that nobody can reach before the game ends."""
+    forced: bool | None = first_to_us
+    for digit in order:
+        bite, we_win = standing.contest(_cells_of(digits, digit), forced)
+        forced = None  # only the first digit is settled from outside
+        if bite is None or _too_late(bite, horizon):
             return
         if we_win:
             yield digit, bite
         standing = standing.after(bite, we_win)
+
+
+def _too_late(bite: _Bite, horizon: int | None) -> bool:
+    return horizon is not None and bite.turn > horizon
+
+
+def _tempo_decay(decay: float, their_delay: int) -> float:
+    """The discount per turn, eased for how long the opponent has been
+    stalling: `TEMPO_TURNS` stalled turns halve the discount, twice that
+    cuts it to a third, and so on towards face value."""
+    return 1 - (1 - decay) / (1 + their_delay / TEMPO_TURNS)
 
 
 def _ahead(mine: _Bite | None, rival: _Bite | None, ties_to_us: bool) -> bool:

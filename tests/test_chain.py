@@ -215,6 +215,111 @@ class RaceTest(unittest.TestCase):
         self.assertEqual(chain.target, (0, 1))
 
 
+class StallingOpponentTest(unittest.TestCase):
+    """An opponent who has sat beside the digit for turns on end is
+    expected to keep sitting -- see game/hesitation.py -- and the race
+    for it is open again. Only for that digit: once it is gone the window
+    moves and they are assumed to race."""
+
+    # The 4 is the prize: three steps from us, one from them. The 5 is far
+    # from both, so whoever loses the 4 gets little consolation.
+    DIGITS = {(0, 3): 4, (9, 9): 5}
+    OURS = _reach_from((0, 0), (0, 3), (9, 9))
+    THEIRS = _reach_from((0, 4), (0, 3), (9, 9))
+
+    def test_without_stalling_the_digit_beside_them_is_theirs(self):
+        chain = best_chain(self.DIGITS, 4, self.OURS, their_reach=self.THEIRS)
+
+        self.assertNotIn((0, 3), chain.cells)
+
+    def test_enough_stalling_makes_it_ours(self):
+        chain = best_chain(self.DIGITS, 4, self.OURS, their_reach=self.THEIRS, their_delay=6)
+
+        self.assertEqual(chain.cells[0], (0, 3))
+
+    def test_more_stalling_is_worth_more(self):
+        values = [
+            best_chain(self.DIGITS, 4, self.OURS, their_reach=self.THEIRS, their_delay=d).value
+            for d in (0, 2, 4, 8)
+        ]
+
+        self.assertEqual(values, sorted(values))
+
+    def test_the_stalling_carries_to_the_digits_after(self):
+        # They are one step from the 4 and we are three; the 5 is two
+        # steps beyond the 4 for both of us. Stalled long enough, they
+        # lose the 4 to us -- and, still stalling, the 5 as well.
+        digits = {(0, 3): 4, (0, 5): 5}
+        ours = _reach_from((0, 0), (0, 3), (0, 5))
+        theirs = _reach_from((0, 4), (0, 3), (0, 5))
+
+        chain = best_chain(digits, 4, ours, their_reach=theirs, their_delay=8)
+
+        self.assertEqual(chain.cells, ((0, 3), (0, 5)))
+
+    def test_taking_the_digit_beats_standing_beside_it_however_long_they_stall(self):
+        # The trap: while the digit is on the board the run is priced with
+        # the opponent stalled, and if they were assumed to race again the
+        # moment we took it, the promise would outweigh the bite.
+        digits = {(0, 1): 4, (0, 9): 5, (9, 9): 6}
+        theirs = _reach_from((0, 2), (0, 1), (0, 9), (9, 9))
+        beside = best_chain(digits, 4, _reach_from((0, 0), *digits), their_reach=theirs, their_delay=30)
+        taken = best_chain({(0, 9): 5, (9, 9): 6}, 5, _reach_from((0, 1), (0, 9), (9, 9)),
+                           their_reach=theirs, their_delay=30)
+
+        self.assertGreater(400 + taken.value, beside.value)
+
+
+class TempoTest(unittest.TestCase):
+    """While the opponent stalls, nothing else is happening on the board,
+    and the discount that stands for what else the time could earn eases
+    towards face value -- see game/chain.py."""
+
+    # A lone far 1 with no opponent in the race: only the discount moves.
+    DIGITS = {(0, 12): 1}
+    OURS = _reach((0, 12))
+
+    def test_a_far_digit_is_worth_more_the_longer_the_opponent_stalls(self):
+        values = [best_chain(self.DIGITS, 1, self.OURS, their_delay=d).value for d in (0, 5, 10, 40)]
+
+        self.assertEqual(values, sorted(values))
+        self.assertGreater(values[-1], 2 * values[0])
+
+    def test_it_never_exceeds_face_value(self):
+        self.assertLess(best_chain(self.DIGITS, 1, self.OURS, their_delay=1000).value, 100.0)
+
+    def test_a_racing_opponent_barely_moves_it(self):
+        fresh = best_chain(self.DIGITS, 1, self.OURS).value
+        brief = best_chain(self.DIGITS, 1, self.OURS, their_delay=2).value
+
+        self.assertLess(brief / fresh, 1.3)
+
+
+class HorizonTest(unittest.TestCase):
+    """A bite we could only take after the game ends is worth nothing,
+    and so is everything behind it."""
+
+    def test_a_digit_beyond_the_horizon_is_worth_nothing(self):
+        chain = best_chain({(0, 5): 1}, 1, _reach((0, 5)), horizon=4)
+
+        self.assertEqual(chain.value, 0.0)
+        self.assertEqual(chain.cells, ())
+
+    def test_a_digit_inside_the_horizon_still_counts(self):
+        self.assertGreater(best_chain({(0, 5): 1}, 1, _reach((0, 5)), horizon=5).value, 0.0)
+
+    def test_the_run_stops_at_the_first_digit_out_of_time(self):
+        digits = {(0, 2): 1, (0, 9): 2, (0, 3): 3}
+        chain = best_chain(digits, 1, _reach((0, 2), (0, 9), (0, 3)), horizon=5)
+
+        self.assertEqual(chain.cells, ((0, 2),))  # the 2 comes too late, so the 3 is never reached
+
+    def test_no_horizon_means_no_limit(self):
+        chain = best_chain({(0, 40): 1}, 1, {(0, 40): 40})
+
+        self.assertGreater(chain.value, 0.0)
+
+
 class ChainTest(unittest.TestCase):
     def test_the_target_is_the_bite_to_head_for(self):
         chain = Chain(cells=((1, 2), (3, 4)), value=10.0)
