@@ -332,5 +332,31 @@ class GameResultTest(unittest.TestCase):
             result.winner = "B"
 
 
+class CamperTest(unittest.TestCase):
+    """The logged opponent's habit, kept as an arena strategy -- see
+    training/camper.py."""
+
+    def test_the_camper_is_an_arena_strategy(self):
+        from training.arena import STRATEGIES
+        from training.camper import CamperStrategy
+
+        self.assertIs(STRATEGIES["camper"], CamperStrategy)
+
+    def test_the_camper_never_bites_the_digit_it_is_beside(self):
+        from training.camper import CamperStrategy
+
+        game = _game(seed=3)
+        camper = CamperStrategy()
+        for _ in range(120):
+            game.apply("A", camper.choose_direction(game.state_for("A")))
+            if game.dead:
+                break
+            game.apply("B", Direction.LEFT if game.bodies["B"][0][1] > 1 else Direction.UP)
+            if game.dead:
+                break
+
+        self.assertEqual(game.length("A"), 3)
+
+
 if __name__ == "__main__":
     unittest.main()
