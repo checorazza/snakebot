@@ -31,6 +31,7 @@ from bot.strategy import (
 )
 from game.analysis import GameAnalysis, analyze
 from game.direction import Direction, step
+from game.hesitation import OpponentWatch
 from game.safety import SafetyContext
 from game.search import ThreePlySearch
 from game.snake import Snake
@@ -343,12 +344,22 @@ class TacticalStrategy(MoveStrategy):
     strategy (see `main.py`). Computes a `GameAnalysis` once per turn,
     asks `StrategySelector` which tactic applies, and returns that
     tactic's move.
+
+    It is also where the one fact carried between turns lives: how long
+    the opponent has been stalling beside the edible digit
+    (`game.hesitation`). It is written onto the state before anything
+    reads it, so the search prices the race with it.
     """
 
-    def __init__(self, selector: StrategySelector | None = None):
+    def __init__(self, selector: StrategySelector | None = None, watch: OpponentWatch | None = None):
         self._selector = selector or StrategySelector()
+        self._watch = watch or OpponentWatch()
 
     def choose_direction(self, state: TurnState) -> Direction:
+        state.their_delay = self._watch.stalled_turns(state.game_id, state.board, state.side)
         analysis = analyze(state)
         strategy = self._selector.select(state, analysis)
         return strategy.choose_move(state, analysis)
+
+    def forget(self, game_id: str) -> None:
+        self._watch.forget(game_id)

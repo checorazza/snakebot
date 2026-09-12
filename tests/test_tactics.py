@@ -478,6 +478,39 @@ class TerritoryStrategyTest(unittest.TestCase):
         self.assertIn(move, list(Direction))
 
 
+class TacticalStrategyWatchTest(unittest.TestCase):
+    """`TacticalStrategy` is where the opponent's stalling is remembered
+    between turns (see game/hesitation.py)."""
+
+    def _state(self, game_id: str = "g") -> TurnState:
+        rows = ["|A    B   |", "|    1    |", "|2 3 4 5  |"]  # B two steps from the 1
+        return TurnState(
+            game_id=game_id, turn_token="t", board=Board.parse("\n".join(rows)),
+            side="A", score_1=0, score_2=0,
+        )
+
+    def test_the_stall_count_is_written_onto_the_state_before_deciding(self):
+        strategy = TacticalStrategy()
+        first, second, third = self._state(), self._state(), self._state()
+
+        strategy.choose_direction(first)
+        strategy.choose_direction(second)
+        strategy.choose_direction(third)
+
+        self.assertEqual((first.their_delay, second.their_delay, third.their_delay), (0, 1, 2))
+
+    def test_forgetting_the_game_starts_the_count_over(self):
+        strategy = TacticalStrategy()
+        strategy.choose_direction(self._state())
+        strategy.choose_direction(self._state())
+        strategy.forget("g")
+        fresh = self._state()
+
+        strategy.choose_direction(fresh)
+
+        self.assertEqual(fresh.their_delay, 0)
+
+
 class TacticalStrategyTest(unittest.TestCase):
     def test_delegates_to_the_selected_tactic_with_the_computed_analysis(self):
         received = {}
