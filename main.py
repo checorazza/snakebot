@@ -14,22 +14,27 @@ import threading
 from bot.matchmaking import ChallengePolicy
 from bot.snake_bot import SnakeBot
 from bot.tactics import TacticalStrategy
+from client.protocol import Event
 from client.websocket_client import WebSocketClient
 from config import BotConfig
+from gui.scoreboard import Scoreboard
 from history.game_history import GameHistory
 
 logger = logging.getLogger(__name__)
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    # The scoreboard is the terminal's logging handler, not just a writer
+    # beside it -- see `gui.scoreboard` for why it has to be.
+    scoreboard = Scoreboard()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", handlers=[scoreboard])
 
     try:
         config = BotConfig.load(sys.argv)
     except ValueError:
         config = None
 
-    home = _try_open_home_window(config)
+    home = _try_open_home_window(config, scoreboard)
     if home is not None:
         home.run()
         return
@@ -39,10 +44,10 @@ def main() -> None:
     if config is None:
         print("no auth token found: pass it as `python main.py <TOKEN>` or set BOT_TOKEN in a .env file")
         return
-    _connect(config, window=_try_open_live_window())
+    _connect(config, scoreboard, window=_try_open_live_window())
 
 
-def _try_open_home_window(config: BotConfig | None):
+def _try_open_home_window(config: BotConfig | None, scoreboard: Scoreboard):
     if config is not None:
         status_text = "Ready to connect."
     else:
@@ -50,7 +55,7 @@ def _try_open_home_window(config: BotConfig | None):
 
     def on_connect(gui_enabled: bool) -> None:
         window = _try_open_live_window() if gui_enabled else None
-        _connect(config, window=window)
+        _connect(config, scoreboard, window=window)
 
     def on_replay() -> None:
         from gui.log_picker import LogPicker
@@ -69,14 +74,14 @@ def _try_open_home_window(config: BotConfig | None):
         return None
 
 
-def _connect(config: BotConfig, window) -> None:
+def _connect(config: BotConfig, scoreboard: Scoreboard, window) -> None:
     history = GameHistory(our_usernames=config.our_usernames)
     challenges = ChallengePolicy.from_env()
     _announce(challenges)
     bot = SnakeBot(
         strategy=TacticalStrategy(),
         history=history,
-        on_update=_status_reporter(window),
+        on_update=_status_reporter(window, scoreboard, config.our_usernames),
         challenges=challenges,
     )
     client = WebSocketClient(config.websocket_url, on_event=bot.handle_event)
@@ -109,19 +114,30 @@ def _announce(challenges: ChallengePolicy) -> None:
     )
 
 
-def _status_reporter(window):
-    """What the terminal shows while a game runs: one line per turn with
-    both scores and the moves left, and the winner when it ends.
+def _status_reporter(window, scoreboard: Scoreboard, our_usernames: frozenset[str]):
+    """What the terminal shows: one line per game. While a game runs its
+    line sits at the bottom of the terminal and is rewritten in place on
+    every turn (several concurrent games are several such lines); when it
+    ends the line is logged for good with the outcome, our side first:
 
-    `SnakeBot` fires this for `your_turn`/`game_over` without knowing how
-    anything is displayed, so the same hook feeds the live window when one
-    is open. The raw protocol messages that used to fill the terminal are
-    at DEBUG now -- see `client.websocket_client`.
+        2026-09-12 21:39:58,966 WIN      mibot: 2645   rivaluno: 2244
+
+    A line per move instead meant a session of a few games was hundreds
+    of lines of running scores, and the only ones anyone scrolled back
+    for were the results. The live window still gets every turn:
+    `SnakeBot` fires this hook for `your_turn` and `game_over` alike
+    without knowing how anything is displayed. The raw protocol messages
+    are at DEBUG -- see `client.websocket_client`.
     """
-    from gui.status import format_status
+    from gui.status import format_game_progress, format_game_result
 
     def report(event: str, data: dict) -> None:
-        logger.info("%s", format_status(event, data))
+        game_id = data.get("game_id", "?")
+        if event == Event.GAME_OVER:
+            scoreboard.remove(game_id)
+            logger.info("%s", format_game_result(data, our_usernames))
+        else:
+            scoreboard.update(game_id, format_game_progress(data, our_usernames))
         if window is not None:
             window.push(_board_update(event, data))
 
