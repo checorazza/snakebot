@@ -16,10 +16,10 @@ class TurnState:
     score_1: int
     score_2: int
     remaining_moves: int = 0
-    # How many consecutive turns the opponent has spent within reach of the
-    # edible digit without taking it -- the one fact about a game that has
-    # to be carried between turns (`game.hesitation`). The payload doesn't
-    # say it; `bot.tactics.TacticalStrategy` fills it in before deciding.
+    # How many turns the opponent is expected to keep stalling before the
+    # edible digit -- the one fact about a game that has to be carried
+    # between turns (`game.hesitation`). The payload doesn't say it;
+    # `bot.tactics.TacticalStrategy` fills it in before deciding.
     their_delay: int = 0
 
     @property
