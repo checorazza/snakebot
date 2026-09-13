@@ -6,7 +6,7 @@ Game-specific behaviour lives in the bot layer, not here.
 Every message in and out is logged at DEBUG, not INFO: a `your_turn`
 payload carries the whole board, so at INFO the terminal was one screenful
 of JSON per turn and nothing readable. What the terminal shows instead is
-`main._status_reporter`'s one-line summary. Nothing is lost -- the raw
+`main._status_reporter`'s one line per game. Nothing is lost -- the raw
 messages are still written verbatim to `logs/` by `history.GameHistory`,
 and `--log-level DEBUG` style configuration brings them back.
 """
