@@ -271,8 +271,8 @@ class StallingOpponentTest(unittest.TestCase):
 
 
 class TempoTest(unittest.TestCase):
-    """While the opponent stalls, nothing else is happening on the board,
-    and the discount that stands for what else the time could earn eases
+    """While the opponent stalls nothing is happening on the board, and
+    the discount that stands for what else the time could earn eases
     towards face value -- see game/chain.py."""
 
     # A lone far 1 with no opponent in the race: only the discount moves.
@@ -286,7 +286,7 @@ class TempoTest(unittest.TestCase):
         self.assertGreater(values[-1], 2 * values[0])
 
     def test_it_never_exceeds_face_value(self):
-        self.assertLess(best_chain(self.DIGITS, 1, self.OURS, their_delay=1000).value, 100.0)
+        self.assertLess(best_chain(self.DIGITS, 1, self.OURS, their_delay=100000).value, 100.0)
 
     def test_a_racing_opponent_barely_moves_it(self):
         fresh = best_chain(self.DIGITS, 1, self.OURS).value

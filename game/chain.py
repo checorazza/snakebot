@@ -25,6 +25,28 @@ each other (the logged opponent sat within two cells of an edible digit
 for a hundred turns without taking it); being far behind sends us to the
 next digit instead of into a race we cannot win.
 
+A third plan suggests itself and does not survive measurement, so it is
+written down here rather than tried again. Since the cycle is shared,
+taking a digit hands the opponent the dearer one behind it, and eleven
+logged matches show the bot on the wrong side of that: 57% of its bites
+on digits 1-4 against the opponent's 50%, 428 points a bite against 465.
+So: *decline* a cheap digit we would win, and be first to the next.
+
+It was built, priced as a certainty against the blended race above, and
+measured three ways. It changes 0.67% of the moves on the logged boards,
+it is indistinguishable from a mirror in 400 games of self-play (51.0%
+against the mirror's own 51.2%), and it costs about two points against
+the frozen bot (72.2% against 74.0%, the same at either margin tried).
+
+The reason is structural, and worth understanding before reaching for
+this again. Declining only pays when the opponent takes the digit *soon*
+-- otherwise the whole run behind it is discounted into nothing -- and a
+snake that takes it soon is a snake that was going to beat us to it,
+which the blend above already prices by sending us to the next digit.
+"We would win this race but should stand aside" needs the opponent both
+near the digit and slower than us, which is very nearly a contradiction.
+The blend was already doing the work.
+
 What this replaced, and why. The previous term valued the run from the
 edible digit onward, discounted `0.5 ** steps`, regardless of the
 opponent. Steep enough to stop the bot committing to a five-bite route
@@ -75,13 +97,15 @@ RACE_SOFTNESS = 0.7
 
 # The discount stands for what else the time could earn -- digits the
 # opponent takes meanwhile, digits that appear nearer -- and while nobody
-# is eating, that is nothing. Once the opponent has stalled beside the
-# edible digit for this many turns (`game.hesitation`) the discount per
-# turn is halved, and it keeps easing the longer they stall: at 0.90 a
-# 1 eight steps off with the rest of the window twenty steps beyond it
-# is worth 43 points plus ten for the 2, which no territory term lets
-# the bot cross a board for; at nineteen stalled turns the same run is
-# worth three times that, and the bot goes and opens the window.
+# is eating, that is nothing. Once the opponent has stalled for this many
+# turns (`game.hesitation`) the discount per turn is halved, and it keeps
+# easing the longer they stall: at 0.90 a 1 eight steps off with the rest
+# of the window twenty steps beyond it is worth 43 points plus ten for the
+# 2, which no territory term lets the bot cross a board for; at twenty
+# stalled turns the same run is worth three times that, and the bot goes
+# and opens the window. Keying this off the window standing still instead,
+# with 30 turns to halve, measured a bite a game fewer against the camper
+# (5.0 against 7.0); against a racer a stall this long never happens.
 TEMPO_TURNS = 10
 
 # Largest logistic argument worth evaluating; past it the answer is 0 or 1
@@ -121,18 +145,18 @@ def best_chain(
 
     `reach`/`their_reach` are BFS distances from each head; `their_reach`
     None means there is no opponent, and the race is ours alone.
-    `their_delay` is how many turns the opponent has already spent beside
-    the edible digit without taking it (`game.hesitation`), and is added
-    to their arrival at every digit of the window: a snake that has sat
-    out the current digit is expected to sit out the next ones too. It
-    was applied to the current digit alone at first, and that made
-    standing beside it worth more than eating it -- the run was priced
-    with the opponent stalled while the digit was on the board, and with
-    them racing at full speed the moment we had taken it, so the promise
-    outweighed the bite and the bot hovered next to the digit for a
-    hundred turns. `horizon` is how many moves we have left in the game;
-    a bite we could only take after that is worth nothing, and so is
-    everything behind it.
+    `their_delay` is how many turns the opponent has spent not going for
+    the edible digit (`game.hesitation`), and is added to their arrival
+    at every digit of the window: a snake that has sat out the current
+    digit is expected to sit out the next ones too. It was applied to the
+    current digit alone at first, and that made standing beside it worth
+    more than eating it -- the run was priced with the opponent stalled
+    while the digit was on the board, and with them racing at full speed
+    the moment we had taken it, so the promise outweighed the bite and
+    the bot hovered next to the digit for a hundred turns. The same
+    count eases the discount (`TEMPO_TURNS`). `horizon` is how many
+    moves we have left in the game; a bite we could only take after that
+    is worth nothing, and so is everything behind it.
     """
     order = window_order(wanted)
     reachable = _reachable(order, digits, reach)
