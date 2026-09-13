@@ -126,7 +126,7 @@ class Position:
     theirs: Body | None
     food: tuple[tuple[Cell, int], ...]  # (cell, digit), frozen so Position stays hashable
     wanted: int = FIRST_WANTED  # shared: one cycle, both snakes
-    their_delay: int = 0  # turns the opponent has stalled beside the digit (`game.hesitation`)
+    their_delay: int = 0  # turns the opponent is expected to keep stalling (`game.hesitation`)
     moves_left: int | None = None  # our moves left in the game; None for no horizon
 
     @property
