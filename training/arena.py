@@ -55,7 +55,7 @@ from bot.tactics import TacticalStrategy
 from game.direction import Direction, step
 from game.sequence import FIRST_WANTED, after_eating, following, score_for
 from game.state import TurnState
-from training.camper import CamperStrategy
+from training.camper import CamperStrategy, make_dawdler, make_hoverer
 
 # Each dimension is drawn independently per match, so games are played on
 # tall boards, wide boards and square ones in the proportions the real
@@ -87,7 +87,9 @@ STRATEGIES = {
     "greedy": GreedyStrategy,
     "trap": TrapDetectionStrategy,
     "lookahead": LookaheadStrategy,
-    "camper": CamperStrategy,  # the logged opponent's habit, see training/camper.py
+    "camper": CamperStrategy,  # the logged opponent's habits, see training/camper.py
+    "dawdler": make_dawdler,
+    "hoverer": make_hoverer,
 }
 
 

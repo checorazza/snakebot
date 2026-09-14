@@ -342,6 +342,35 @@ class CamperTest(unittest.TestCase):
 
         self.assertIs(STRATEGIES["camper"], CamperStrategy)
 
+    def test_the_dawdler_is_an_arena_strategy_that_does_bite_eventually(self):
+        from training.arena import STRATEGIES
+        from training.camper import DAWDLER_PATIENCE, make_dawdler
+
+        self.assertIs(STRATEGIES["dawdler"], make_dawdler)
+        # B circles a 2x3 block in its corner and stays out of the way.
+        game = _game(seed=3)
+        dawdler = make_dawdler()
+        circling = _Fixed(Direction.LEFT, Direction.LEFT, Direction.UP,
+                          Direction.RIGHT, Direction.RIGHT, Direction.DOWN)
+        for _ in range(140):
+            game.apply("A", dawdler.choose_direction(game.state_for("A")))
+            if game.dead:
+                break
+            game.apply("B", circling.choose_direction(game.state_for("B")))
+            if game.dead:
+                break
+
+        self.assertGreater(DAWDLER_PATIENCE, 0)
+        self.assertIsNone(game.dead)
+        self.assertGreater(game.length("A"), 3)
+
+    def test_the_hoverer_is_an_arena_strategy_that_keeps_its_distance(self):
+        from training.arena import STRATEGIES
+        from training.camper import HOVERER_DISTANCE, make_hoverer
+
+        self.assertIs(STRATEGIES["hoverer"], make_hoverer)
+        self.assertGreater(HOVERER_DISTANCE, 2)
+
     def test_the_camper_never_bites_the_digit_it_is_beside(self):
         from training.camper import CamperStrategy
 
