@@ -227,32 +227,64 @@ un solo mordisco de ninguno de los dos, y el resto con uno o dos por lado; en
 nueve de cada diez turnos el rival estaba más cerca del dígito comestible que
 nosotros, sin comer nada.
 
-[`game/hesitation.py`](../game/hesitation.py) guarda la única evidencia que
-lo resuelve: cuántos turnos seguidos lleva el rival a dos pasos o menos del
-mismo dígito comestible sin tomarlo. La carrera le suma esa cuenta a su
-llegada a ese dígito —y sólo a ése: cuando se lo coman la ventana se mueve y
-se lo vuelve a suponer corriendo—, así que una serpiente que lleva seis turnos
-quieta se supone que se queda seis más, y la carrera por el dígito se reabre.
-Un rival que corre acumula uno o dos turnos como mucho, que la carrera absorbe
-sin enterarse.
+La tanda siguiente de logs (34 partidas, 10-20-4) mostró la imagen espejo:
+el rival a diez celdas del dígito, no más cerca que nosotros, y nosotros
+esperando junto al dígito siguiente a que él abriera la ventana. Cuatro
+empates 150-150 más. Y también lo contrario: un rival que se queda ocho turnos
+a un paso de un dígito dando la vuelta a su propio cuerpo, y después lo come.
+Leer eso como campamento reabrió la carrera y nos hizo abandonar un 6 seguro a
+tres pasos para correr por un 5 a ocho, que el rival se comió.
+
+[`game/hesitation.py`](../game/hesitation.py) guarda las dos evidencias que
+lo resuelven, ambas leídas de cómo cambia el tablero de un turno al otro, y
+las funde en una sola cuenta, `their_delay`:
+
+- cuántos turnos seguidos lleva el rival a `REACH` (2) pasos o menos del
+  mismo dígito comestible sin tomarlo —un rival que corre está ahí uno o dos
+  turnos como mucho—;
+- cuántos turnos lleva la ventana sin moverse más allá de `STANDOFF_TURNS`
+  (30): nadie come, estén donde estén las dos serpientes. Es lo que resuelve
+  el espejo del rival que flota lejos, y cuenta **sólo mientras vamos
+  perdiendo por puntos**. Un empate que vamos ganando o empatando es un
+  resultado que conviene conservar, y romperlo contra una serpiente que
+  flota cerca del dígito casi siempre le regala el dígito: rompiendo todos
+  los empates, contra la copia congelada trece empates se volvieron doce
+  derrotas (69,0% contra 75,5%). Uno que vamos perdiendo ya es una derrota, y
+  salir a buscar el dígito sólo puede mejorarla.
+
+La carrera le suma la mayor de las dos a la llegada del rival a cada dígito
+de la ventana —a todos, no sólo al actual: sumarla sólo al actual hacía que
+quedarse al lado del dígito valiera más que comerlo, porque la corrida se
+valuaba con el rival quieto mientras el dígito estaba en el tablero y
+corriendo a toda velocidad en cuanto lo tomábamos—. Una serpiente que lleva
+diez turnos quieta se supone que se queda diez más, y la carrera se reabre.
+
+La misma cuenta afloja el descuento. El descuento representa lo que el tiempo
+podría rendir en otra cosa, y mientras nadie come eso es nada: cada
+`TEMPO_TURNS` (10) turnos quietos el descuento por turno se reduce a la
+mitad, a un tercio, y así hacia el valor nominal. Sin esto, reabierta la
+carrera, un 1 a ocho pasos con el resto de la ventana veinte pasos más allá
+seguía valiendo 43 puntos más diez por el 2 —el 0,9 compuesto a lo largo de
+la cadena—, y ningún territorio deja cruzar el tablero por eso.
+
+Dos lecturas que midieron peor, anotadas para no repetirlas. Contar los
+turnos en que el rival **no se acerca** al dígito, esté donde esté, atrapa el
+espejo lejano pero también dispara con cualquier corredor que da vueltas
+buscando posición: contra la copia congelada del bot anterior costó siete
+puntos de victorias y subió nuestras muertes de 8 a 20 en 200 partidas,
+porque seguíamos disputando dígitos al lado de una serpiente que domina el
+terreno alrededor. Y perdonar los primeros turnos quietos (una gracia para la
+que da la vuelta a su propio cuerpo junto al dígito, que fue lo que pasó en
+un log) costó un mordisco por partida contra el `dawdler`: la espera es
+justamente cuando el dígito está para tomarlo.
 
 Es lo único en el bot que recuerda algo entre turnos. Vive en
 `TacticalStrategy`, indexado por partida, y `SnakeBot` le pide olvidar cada
-partida cuando termina. La arena tiene un rival con ese hábito, `camper`
-([`training/camper.py`](../training/camper.py)), para poder medirlo: ninguna
-de las otras estrategias se queda quieta.
-
-Con eso solo no alcanzaba. Reabierta la carrera, un 1 a ocho pasos con el
-resto de la ventana veinte pasos más allá seguía valiendo 43 puntos más diez
-por el 2 —el descuento 0,9 compuesto a lo largo de la cadena—, y ningún
-término de territorio deja cruzar el tablero por eso: contra el `camper`
-quedaban ocho empates 150-150 de sesenta partidas. El descuento representa lo
-que el tiempo podría rendir en otra cosa, y mientras nadie come eso es nada,
-así que se afloja con el estancamiento del rival: cada `TEMPO_TURNS` (10)
-turnos quietos, el descuento por turno se reduce a la mitad, a un tercio, y
-así hacia el valor nominal. A diecinueve turnos quietos la misma corrida vale
-el triple, y el bot va a abrir la ventana. Un rival que corre acumula uno o
-dos turnos y no lo nota.
+partida cuando termina. La arena tiene dos rivales con esos hábitos
+([`training/camper.py`](../training/camper.py)): `camper`, que se planta a
+dos celdas del dígito y no lo come, y `dawdler`, que se acerca, espera ocho
+turnos al lado y recién entonces lo come. Ninguna de las otras estrategias se
+queda quieta.
 
 Y la carrera se corta en el horizonte: un dígito que sólo podríamos morder
 después de que se acaben nuestras jugadas (`remaining_moves` cuenta las de
@@ -260,63 +292,78 @@ los dos lados) no vale nada, ni lo que viene detrás.
 
 ### Lo que midió el cambio
 
-Arena, 200 partidas por fila con la semilla 1000, lados alternados. "Anterior"
-es una copia congelada del bot tal como jugaba antes del modelo de carrera
-(ver [entrenamiento.md](entrenamiento.md) por la receta). Muertes son
-nuestras contra las del rival.
+Arena, lados alternados, semilla 1000 salvo donde se aclare. **Anterior** es
+una copia congelada del bot tal como jugaba antes del modelo de carrera (ver
+[entrenamiento.md](entrenamiento.md) por la receta). `camper`, `dawdler` y
+`hoverer` son los tres hábitos de estancamiento leídos de los logs
+([`training/camper.py`](../training/camper.py)). Muertes son nuestras contra
+las del rival.
 
-| Enfrentamiento | Victorias | Margen | Comida | Muertes |
+#### Dónde está el bot hoy
+
+| Rival | Victorias | Margen | Comida | Muertes |
 | --- | --- | --- | --- | --- |
-| Anterior vs `greedy` | 79,0% | +1130 | 6,7 vs 6,4 | 3 / 89 |
-| **Nuevo vs `greedy`** | **84,0%** | **+1605** | 11,7 vs 9,3 | 5 / 15 |
-| Nuevo vs anterior | **65,5%** | **+527** | 6,5 vs 5,4 | 14 / 4 |
-| Nuevo vs anterior, 400 partidas con semilla 2000 | 62,6% | +413 | 6,2 vs 5,1 | 26 / 3 |
-| Nuevo sin el término de pasillo (`CORRIDOR_WEIGHT = 0`) | 64,5% | +484 | 6,5 vs 5,3 | 15 / 4 |
-| Nuevo con pasillo a 80 | 65,5% | +497 | 6,5 vs 5,4 | 13 / 4 |
-| Nuevo con espacio a 200 | 66,0% | +519 | 6,5 vs 5,4 | 13 / 3 |
-| Nuevo con `decay` 0,95 | 63,7% | +359 | 5,1 vs 4,2 | 25 / 0 |
-| Nuevo con `decay` 0,80 | 59,5% | +328 | 7,0 vs 5,9 | 18 / 1 |
-| **Nuevo con territorio a 110** (el valor final) | **71,0%** | **+660** | 7,1 vs 5,9 | 9 / 1 |
-| Territorio a 110, 400 partidas con semilla 2000 | 64,2% | +514 | 6,8 vs 5,6 | 22 / 4 |
-| Nuevo con territorio a 165 | 68,8% | +659 | 7,5 vs 6,3 | 9 / 2 |
-| Nuevo con territorio a 220 | 68,0% | +807 | 7,7 vs 6,2 | 10 / 5 |
-| **Nuevo con territorio a 110 vs `greedy`** | **85,5%** | **+1738** | 11,6 vs 9,2 | 4 / 19 |
-| Sólo el modelo de carrera, sin paredes ni salidas | 65,0% | +409 | 6,2 vs 5,1 | 12 / 4 |
-| Anterior vs `camper`, 60 partidas | 99,2% | +4148 | 8,2 vs 0,7 | 0 / 27 |
-| Nuevo con `game.hesitation` vs `camper`, 60 partidas | 93,3% | +2701 | 6,1 vs 0,3 | 0 / 5 |
-| Nuevo con `game.hesitation` vs anterior | 73,8% | +755 | 8,1 vs 6,7 | 12 / 3 |
-| Nuevo con `game.hesitation` vs `greedy` | 85,2% | +1673 | 11,6 vs 9,3 | 4 / 14 |
-| Ídem con `decay` 0,95 vs anterior | 72,5% | +550 | 6,4 vs 5,5 | 20 / 4 |
-| Ídem con `decay` 0,95 vs `camper`, 60 partidas | 82,5% | +1352 | 3,5 vs 0,3 | 0 / 4 |
-| Retardo sólo en el dígito actual, más tempo y horizonte, vs `camper` | 95,0% | +1621 | 4,1 vs 0,2 | 0 / 7 |
-| **Final** (retardo en toda la corrida, tempo, horizonte) vs `camper` | **98,3%** | **+3037** | 7,0 vs 0,4 | 0 / 5 |
-| Final sin tempo vs `camper` | 97,5% | +3151 | 7,1 vs 0,2 | 0 / 6 |
-| **Final vs `greedy`** | **89,5%** | **+1787** | 11,7 vs 9,2 | 6 / 17 |
-| **Final vs anterior** | **75,5%** | **+791** | 8,3 vs 6,8 | 8 / 3 |
-| Final sin tempo vs anterior | 73,5% | +744 | 8,2 vs 6,8 | 10 / 2 |
+| `greedy`, 200 partidas | 89,5% | +1787 | 11,7 vs 9,2 | 6 / 17 |
+| Anterior, 200 partidas | 74,0% | +778 | 8,5 vs 7,0 | 11 / 3 |
+| Anterior, 400 partidas, semilla 2000 | 69,5% | +635 | 8,4 vs 7,2 | 25 / 6 |
+| `camper`, 60 partidas | 98,3% | +3037 | 7,0 vs 0,4 | 0 / 5 |
+| `dawdler`, 60 partidas | 100% | +2593 | 7,4 vs 2,3 | 0 / 8 |
+| `hoverer`, 60 partidas | 95,8% | +2043 | 5,2 vs 0,1 | 0 / 2 |
 
-El tempo queda: contra el `camper` elimina los empates (0 contra 3) y contra
-el anterior mide dos puntos mejor, ambos dentro del ruido pero del mismo lado.
+El bot anterior contra esos mismos rivales de estancamiento gana casi todas
+—`camper` 99,2%, `dawdler` 95,8%, `hoverer` 94,2%— pero por muertes ajenas
+(27, 17 y 14 en 60 partidas) y no por comer: el rival que da vueltas sin
+comer termina metiéndose solo en un rincón. El nuevo gana sin que nadie se
+muera, que es lo que transfiere a un rival de verdad.
 
-Las filas sin "territorio a" corren con el peso anterior, 55.
+Contra `greedy` pasa lo mismo al revés: el anterior medía 79,0% sobre todo
+porque `greedy` se mataba solo (89 muertes en 200 partidas); el nuevo mide
+89,5% comiendo casi el doble (11,7 contra 6,7) y dejando al rival comer
+menos.
 
-Contra `greedy` el bot anterior ganaba sobre todo porque `greedy` se mataba
-solo (89 muertes); el nuevo gana comiendo casi el doble y dejando al rival
-comer menos. Contra sí mismo, el margen de +660 son unos seis mordiscos por
-partida. Las tres variantes del pasillo están dentro del ruido entre sí; 40
-queda por tener el mejor margen.
+#### Cada pieza, con y sin
 
-El territorio fue la única perilla que movió la aguja fuera del ruido: de 110
-para arriba forma una meseta (68-71% de victorias, margen +660 a +807) en la
-que el bot come *más* cuanto más pesa el término, porque dominar terreno es
-estar bien parado para los dígitos que vienen. Se deja 110, el medio de la
-meseta y el valor con menos muertes. La lectura anterior —que subir el
-territorio de 55 era malo— se hizo con el término de comida de descuento 0,5,
-que más allá de seis pasos valía unos pocos puntos y cualquier término lo
-tapaba; el de carrera vale cientos y se defiende solo.
+Todo contra el anterior, 200 partidas, salvo las filas que nombran otro rival.
 
-El costo sigue en el mismo orden: 11,3 ms por turno de promedio y 23 ms en el
-peor caso sobre los 1427 turnos reales de los logs.
+| Pieza | Sin ella | Con ella |
+| --- | --- | --- |
+| Modelo de carrera (contra el descuento plano `0.5 ** pasos`) | 79,0% vs `greedy` | 84,0% vs `greedy` |
+| Dígitos ajenos como paredes, y la salida que el rival pisa primero | 65,0% | 65,5% |
+| Territorio a 110 en vez de 55 | 65,5% | 71,0% |
+| `game.hesitation`, cuenta a dos pasos | 71,0% | 73,8% |
+| Tempo (aflojar el descuento) | 73,5% | 75,5% |
+| Tempo, contra `camper` | 97,5% | 98,3% |
+| Empate largo como estancamiento, contra `hoverer` | 89,2% (13 empates) | 95,8% (3) |
+| Ídem contra el anterior | 75,5% | 74,0% |
+
+Los barridos que no movieron nada fuera del ruido: pasillo a 0, 40 y 80
+(64,5%, 65,5%, 65,5%), espacio a 200 (66,0%), pesimismo a 0,5 (51,5% cuando
+la base medía 52,2%). Los que midieron claramente peor: `decay` 0,80 (59,5%)
+y 0,95 (63,7%) contra 0,90; territorio a 165 y 220 (68,8% y 68,0%).
+
+El territorio fue la perilla que más movió la aguja: de 110 para arriba forma
+una meseta (68-71% de victorias, margen +660 a +807) en la que el bot come
+*más* cuanto más pesa el término, porque dominar terreno es estar bien parado
+para los dígitos que vienen. Se deja 110, el medio de la meseta y el valor
+con menos muertes. La lectura anterior —que subir el territorio de 55 era
+malo— se hizo con el término de comida de descuento 0,5, que más allá de seis
+pasos valía unos pocos puntos y cualquier término lo tapaba; el de carrera
+vale cientos y se defiende solo.
+
+El empate largo es la pieza más acotada de todas: contra el `camper` y el
+`dawdler` no cambia un solo resultado (98,3% y 100% con y sin él), porque a
+esos dos los agarra la cuenta de dos pasos; contra el `hoverer` convierte
+trece empates en victorias; y contra el anterior cuesta punto y medio, dentro
+del ruido. Es decir, hace una cosa y sólo una: desempatar el espejo.
+
+Cobrarlo también cuando vamos ganando o empatando es mucho peor (69,0% contra
+el anterior): romper un empate que no estamos perdiendo, contra una serpiente
+parada cerca del dígito, casi siempre le regala el dígito.
+
+El costo sigue en el mismo orden: 14,7 ms por turno de promedio y 36 ms en el
+peor caso sobre los 4330 turnos reales de los logs, contra un presupuesto de
+segundos. Sobre esos mismos turnos el bot se acerca al dígito comestible el
+77,2% de las veces, contra el 73,9% de las jugadas que realmente se jugaron.
 
 ### La respuesta del rival
 
@@ -412,3 +459,34 @@ arena contra las demás estrategias del repositorio.
 | Acreditar la llegada temprana al dígito siguiente en la carrera | **Peor**: menos comida y más muertes, ver arriba |
 | Restar la corrida del rival del término de comida | El bot deja de comer: el término cambia de signo justo cuando anotamos |
 | Espacio a 200 con el modelo de carrera | Dentro del ruido (51,7% contra 52,2%) |
+| **Rechazar un dígito barato para llegar primero al siguiente** | Sin efecto y con un costo chico: ver abajo |
+
+### Rechazar dígitos baratos
+
+Como el ciclo es compartido, comer un dígito le entrega al rival el más caro
+que viene atrás, y once partidas registradas muestran al bot del lado
+equivocado de eso: 57% de sus mordiscos en dígitos 1-4 contra el 50% del
+rival, y 428 puntos por mordisco contra 465. La idea, entonces: dejar pasar un
+dígito barato que ganaríamos, para llegar primeros al siguiente.
+
+Se implementó —valuando la concesión como certeza contra la carrera
+ponderada— y se midió de tres maneras, todas negativas:
+
+| Medición | Resultado |
+| --- | --- |
+| Jugadas que cambia sobre los tableros registrados | 9 de 1342 (0,67%), todas con el dígito a 8-15 pasos |
+| Auto-juego, 400 partidas, contra una copia sin la regla | 51,0% — el espejo mide 51,2% |
+| Contra el anterior, 200 partidas | 72,2% con margen 60 y con margen 0, contra 74,0% sin la regla |
+
+La razón es estructural y conviene entenderla antes de volver a intentarlo.
+Rechazar sólo paga si el rival toma el dígito **pronto** —si no, toda la
+corrida de atrás se descuenta hasta desaparecer— y una serpiente que lo toma
+pronto es una que nos iba a ganar la carrera, caso que la mezcla ponderada ya
+resuelve mandándonos al dígito siguiente. "Ganaríamos esta carrera pero
+conviene no correrla" exige que el rival esté cerca del dígito y a la vez sea
+más lento que nosotros, que es casi una contradicción. La mezcla ya hacía el
+trabajo.
+
+Y el diagnóstico de fondo no era ése: la diferencia real en los logs no es el
+valor por mordisco (428 contra 465, un 8%) sino la **cantidad** de mordiscos
+(60 contra 72, un 20% menos). Rechazar dígitos come todavía menos seguido.
