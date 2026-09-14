@@ -1,6 +1,22 @@
-"""Three-ply search: our move, the opponent's reply, our follow-up, and
-then an evaluation of the position that results -- rather than a one-step
+"""Adversarial search: our move, the opponent's reply, our follow-up, and
+-- as long as the clock allows -- their reply to that, and so on, before
+an evaluation of the position that results, rather than a one-step
 heuristic applied to the current board.
+
+Three plies is the floor, not the depth. Each further round costs about
+seven times the last (their replies times our follow-ups), and the bot
+was spending twelve milliseconds of a budget measured in seconds, so
+`best_move` searches three plies, times how long that took, and keeps
+adding rounds while the next one is projected to fit `TIME_BUDGET`.
+
+A round is never begun unless the round before it finished fast enough to
+pay for it, which keeps the cost tied to how hard the board actually is
+rather than to a fixed depth. The projection is not a guarantee, though,
+and the comment on `ROUND_COST` says exactly how far it misses: it is set
+at the 90th percentile of the measured cost, so one round in ten runs
+over, and the tail of 20x20 play reaches 209 ms against a 120 ms budget.
+Both numbers are far under any limit the server plausibly has, but a
+guarantee is not what this is.
 
 Everything else in this package judges a move against the board as it
 stands right now. `bot.strategy._Approach` picks the move that gets
@@ -45,6 +61,7 @@ so 0.15 stays for want of a reason to change it.
 """
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, replace
 
 from game.bodies import Body, order_body
@@ -112,6 +129,30 @@ PESSIMISM = 0.15
 # mostly that: an edge run with the opponent one row inside. Swept in the
 # arena against the frozen bot; see docs/algoritmo.md.
 CORRIDOR_WEIGHT = 40.0
+
+# How long a turn may take, in seconds, and what a further round costs as
+# a multiple of the one before it.
+#
+# The server's real limit is unknown -- nothing in the logs is shaped like
+# a timeout, and the bot had been answering in about twelve milliseconds
+# -- so the budget is set an order of magnitude above what the bot has
+# ever needed and still far under any plausible limit.
+#
+# `ROUND_COST` is measured, not guessed, over 492 sampled positions on
+# 20x20 boards: a round costs 7.2x the last on average, 9.0x at the 90th
+# percentile and 12.7x at the 99th. 9.0 is therefore a projection that is
+# right nine times in ten and optimistic in the tail, which is where the
+# overshoot comes from: across 12,000 turns of 20x20 play the mean turn
+# took 35 ms, the 99th percentile 118 ms, and the single worst 209 ms.
+# Raising this number buys a tighter ceiling at the cost of searching
+# deep less often -- the budget is the knob to reach for first.
+TIME_BUDGET = 0.120
+ROUND_COST = 9.0
+
+# How many extra rounds to consider, however fast the clock looks. Past
+# this the leaf heuristic is being asked to judge positions a dozen moves
+# out, which it was never fitted for.
+MAX_ROUNDS = 3
 
 _UNREACHABLE = float("inf")
 
@@ -182,7 +223,7 @@ def _stepped(
     return body.stepped(head, eaten is not None), eaten
 
 
-class ThreePlySearch:
+class Search:
     """Picks a move by playing it, letting the opponent answer, playing
     our own best follow-up, and scoring the result -- see the module
     docstring for the terms."""
@@ -195,6 +236,8 @@ class ThreePlySearch:
         space_weight: float = SPACE_WEIGHT,
         pessimism: float = PESSIMISM,
         corridor_weight: float = CORRIDOR_WEIGHT,
+        time_budget: float = TIME_BUDGET,
+        max_rounds: int = MAX_ROUNDS,
     ):
         self._food_weight = food_weight
         self._food_decay = food_decay
@@ -202,6 +245,8 @@ class ThreePlySearch:
         self._space_weight = space_weight
         self._pessimism = pessimism
         self._corridor_weight = corridor_weight
+        self._time_budget = time_budget
+        self._max_rounds = max_rounds
 
     def best_move(self, context: SafetyContext, wanted: int = FIRST_WANTED) -> Direction:
         """The highest-scoring move. Callers handle the case where nothing
@@ -216,16 +261,24 @@ class ThreePlySearch:
         onto a digit the board actually holds is the whole of `game.chain`.
         """
         position = Position.from_context(context, wanted)
-        return max(context.survivable_moves, key=lambda d: self._value(position, d))
+        moves = context.survivable_moves
+        started = time.monotonic()
+        best = max(moves, key=lambda d: self._value(position, d, 0))
+        for rounds in range(1, self._max_rounds + 1):
+            elapsed = time.monotonic() - started
+            if elapsed * ROUND_COST > self._time_budget:
+                break
+            best = max(moves, key=lambda d: self._value(position, d, rounds))
+        return best
 
-    def _value(self, position: Position, direction: Direction) -> float:
+    def _value(self, position: Position, direction: Direction, rounds: int = 0) -> float:
         """What `direction` is worth. Only ever called for a direction in
         `SafetyContext.safe_moves`, so the move itself can't be the fatal
         one -- `Position.blocked` is the same set `safe_moves` filtered on."""
         gained, after = self._advanced(position, direction)
         if position.theirs is None:
             return gained + self._evaluate(after)
-        return gained + self._reply_value(after)
+        return gained + self._reply_value(after, rounds)
 
     def _advanced(self, position: Position, direction: Direction) -> tuple[float, Position]:
         """Our move: what it scores, and the position it leaves.
@@ -244,9 +297,9 @@ class ThreePlySearch:
             wanted=after_eating(eaten, position.wanted),
         )
 
-    def _reply_value(self, position: Position) -> float:
+    def _reply_value(self, position: Position, rounds: int = 0) -> float:
         """What the position is worth once the opponent has answered."""
-        outcomes = [self._after_reply(position, d) for d in _their_replies(position)]
+        outcomes = [self._after_reply(position, d, rounds) for d in _their_replies(position)]
         outcomes = [value for value in outcomes if value is not None]
         if not outcomes:
             return KILL_SCORE  # every reply available to them is fatal
@@ -254,7 +307,9 @@ class ThreePlySearch:
         typical = sum(outcomes) / len(outcomes)
         return self._pessimism * worst + (1 - self._pessimism) * typical
 
-    def _after_reply(self, position: Position, direction: Direction) -> float | None:
+    def _after_reply(
+        self, position: Position, direction: Direction, rounds: int = 0
+    ) -> float | None:
         """`None` for a reply that kills the opponent -- they won't play it.
 
         Their bite is charged against us at what it pays *them*: the
@@ -270,23 +325,30 @@ class ThreePlySearch:
         if _dies(position.board, theirs.head, blocked):
             return None
         if eaten is None:
-            return self._our_best(position.replacing(theirs=theirs))
+            return self._our_best(position.replacing(theirs=theirs), rounds)
         answered = position.replacing(
             theirs=theirs,
             food=position.without(theirs.head),
             wanted=after_eating(eaten, position.wanted),
         )
-        return self._our_best(answered) - float(score_for(eaten, position.wanted))
+        return self._our_best(answered, rounds) - float(score_for(eaten, position.wanted))
 
-    def _our_best(self, position: Position) -> float:
+    def _our_best(self, position: Position, rounds: int = 0) -> float:
         """The third ply: the best we can do once they have answered.
 
         No legal follow-up at all means the reply killed us, which is the
         whole point of looking this far -- score it as the death it is
         rather than as the position we were standing in.
         """
-        values = [gained + self._evaluate(nxt) for gained, nxt in self._follow_ups(position)]
+        values = [gained + self._deeper(nxt, rounds) for gained, nxt in self._follow_ups(position)]
         return max(values) if values else DEATH_SCORE
+
+    def _deeper(self, position: Position, rounds: int) -> float:
+        """Judge the position, or spend another round looking at it: their
+        reply to our follow-up, and our answer to that."""
+        if rounds <= 0 or position.theirs is None:
+            return self._evaluate(position)
+        return self._reply_value(position, rounds - 1)
 
     def _follow_ups(self, position: Position):
         """Every position our own next move could reach from here, paired

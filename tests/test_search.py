@@ -8,7 +8,7 @@ from game.search import (
     DEATH_SCORE,
     KILL_SCORE,
     Position,
-    ThreePlySearch,
+    Search,
     _doomed,
     _exits,
     _food_value,
@@ -127,7 +127,7 @@ class FencedTest(unittest.TestCase):
         # Nine cells of snake in a two-cell pocket; the 7 is the only exit
         # and there is plenty of board beyond it.
         rows = ["|aaaa     |", "|A 7      |", "|aaaa     |"]
-        fenced = ThreePlySearch()._evaluate(self._position(rows))
+        fenced = Search()._evaluate(self._position(rows))
 
         self.assertLess(fenced, 0)
         self.assertGreater(fenced, DEATH_SCORE)
@@ -135,13 +135,13 @@ class FencedTest(unittest.TestCase):
     def test_the_same_pocket_with_the_digit_removed_is_fine(self):
         rows = ["|aaaa     |", "|A        |", "|aaaa     |"]
 
-        self.assertGreater(ThreePlySearch()._evaluate(self._position(rows)), 0)
+        self.assertGreater(Search()._evaluate(self._position(rows)), 0)
 
     def test_too_little_room_even_past_the_digit_is_death(self):
         # Eleven cells of snake, five of room even after paying the fine.
         rows = ["|aaaaa|", "|A 7  |", "|aaaaa|"]
 
-        self.assertLess(ThreePlySearch()._evaluate(self._position(rows)), DEATH_SCORE / 2)
+        self.assertLess(Search()._evaluate(self._position(rows)), DEATH_SCORE / 2)
 
 
 class ExitsTest(unittest.TestCase):
@@ -162,7 +162,7 @@ class ExitsTest(unittest.TestCase):
         self.assertFalse(_exits(corridor).doomed)
         self.assertTrue(_exits(corridor).cornered)
         self.assertTrue(_exits(doomed).doomed)
-        self.assertEqual(ThreePlySearch()._evaluate(doomed), DEATH_SCORE)
+        self.assertEqual(Search()._evaluate(doomed), DEATH_SCORE)
 
     def test_a_single_exit_the_opponent_is_nowhere_near_is_not_a_corridor(self):
         # A directly below us blocks the way down but can't reach the way
@@ -187,8 +187,8 @@ class ExitsTest(unittest.TestCase):
     def test_the_corridor_costs_what_the_weight_says(self):
         corridor = Position.from_context(_context(["|  Bbb  |", "|   Aaa |", _row("", 7)], side="B"))
 
-        priced = ThreePlySearch(corridor_weight=40.0)._evaluate(corridor)
-        free = ThreePlySearch(corridor_weight=0.0)._evaluate(corridor)
+        priced = Search(corridor_weight=40.0)._evaluate(corridor)
+        free = Search(corridor_weight=0.0)._evaluate(corridor)
 
         self.assertAlmostEqual(free - priced, 40.0)
 
@@ -220,7 +220,7 @@ class EdgeShadowRegressionTest(unittest.TestCase):
         return _context(rows, side="B")
 
     def test_stepping_down_off_the_edge_beats_running_along_it(self):
-        self.assertEqual(ThreePlySearch().best_move(self._board()), Direction.DOWN)
+        self.assertEqual(Search().best_move(self._board()), Direction.DOWN)
 
 
 class CornerBesideADigitRegressionTest(unittest.TestCase):
@@ -250,14 +250,14 @@ class CornerBesideADigitRegressionTest(unittest.TestCase):
         self.assertEqual(self._board().wanted, 3)
 
     def test_the_bot_does_not_step_into_the_corner_beside_the_four(self):
-        self.assertEqual(ThreePlySearch().best_move(self._board()), Direction.LEFT)
+        self.assertEqual(Search().best_move(self._board()), Direction.LEFT)
 
 
 class BestMoveTest(unittest.TestCase):
     def test_heads_for_food_when_nothing_is_at_stake(self):
         context = _context([_row(""), _row(" A  1"), _row("")])
 
-        self.assertEqual(ThreePlySearch().best_move(context), Direction.RIGHT)
+        self.assertEqual(Search().best_move(context), Direction.RIGHT)
 
     def test_refuses_a_pocket_too_small_for_our_body(self):
         # LEFT is a one-cell dead end with the food inside it; a
@@ -265,7 +265,7 @@ class BestMoveTest(unittest.TestCase):
         rows = ["|a    |", "|1A   |", "|a    |", "|aaaaa|"]
         context = _context(rows)
 
-        self.assertNotEqual(ThreePlySearch().best_move(context), Direction.LEFT)
+        self.assertNotEqual(Search().best_move(context), Direction.LEFT)
 
     def test_does_not_walk_into_the_corridor_the_opponent_can_seal(self):
         # The board from the logged loss in game 37aa1108: UP has ~200
@@ -277,7 +277,7 @@ class BestMoveTest(unittest.TestCase):
         ]
         context = _context(rows, side="B")
 
-        self.assertNotEqual(ThreePlySearch().best_move(context), Direction.UP)
+        self.assertNotEqual(Search().best_move(context), Direction.UP)
 
     def test_plays_on_with_no_opponent_left(self):
         context = _context([_row(""), _row(" A  1"), _row("")])
@@ -285,7 +285,7 @@ class BestMoveTest(unittest.TestCase):
             board=context.board, me=context.me, opponent=None, blocked=context.blocked
         )
 
-        self.assertIn(ThreePlySearch().best_move(context), context.safe_moves)
+        self.assertIn(Search().best_move(context), context.safe_moves)
 
 
 class FoodValueTest(unittest.TestCase):
@@ -351,7 +351,7 @@ class FoodValueTest(unittest.TestCase):
         # The bug that cost 13 of 15 logged matches: being beside the food
         # must never be worth more than eating it.
         beside = self._position(["|A1    B|"], wanted=1, contested=True)
-        search = ThreePlySearch()
+        search = Search()
 
         gained, after = search._advanced(beside, Direction.RIGHT)
 
@@ -380,7 +380,7 @@ class EatenFoodTest(unittest.TestCase):
 
     def test_taking_the_wanted_digit_pays_the_digit(self):
         position = Position.from_context(_context([_row(""), _row(" A3  "), _row("")]), 3)
-        search = ThreePlySearch()
+        search = Search()
 
         gained, after = search._advanced(position, Direction.RIGHT)
 
@@ -390,7 +390,7 @@ class EatenFoodTest(unittest.TestCase):
 
     def test_taking_the_wrong_digit_costs_five_hundred(self):
         position = Position.from_context(_context([_row(""), _row(" A3  "), _row("")]), 8)
-        search = ThreePlySearch()
+        search = Search()
 
         gained, after = search._advanced(position, Direction.RIGHT)
 
@@ -399,7 +399,7 @@ class EatenFoodTest(unittest.TestCase):
 
     def test_a_move_that_eats_nothing_leaves_the_cycle_alone(self):
         position = Position.from_context(_context([_row(""), _row(" A3  "), _row("")]), 3)
-        search = ThreePlySearch()
+        search = Search()
 
         gained, after = search._advanced(position, Direction.UP)
 
@@ -411,7 +411,7 @@ class EatenFoodTest(unittest.TestCase):
         # `_our_best` is a maximum over the follow-ups, so it can't be
         # worse than the one that takes the digit and banks its worth.
         position = Position.from_context(_context([_row(""), _row(" A1  "), _row("")]), 1)
-        search = ThreePlySearch()
+        search = Search()
 
         gained, after = search._advanced(position, Direction.RIGHT)
 
@@ -421,7 +421,7 @@ class EatenFoodTest(unittest.TestCase):
     def test_the_opponent_taking_our_digit_leaves_us_nothing_to_chase(self):
         rows = [_row(""), _row(" A       1B "), _row("")]
         position = Position.from_context(_context(rows), 1)
-        search = ThreePlySearch()
+        search = Search()
 
         eats = search._after_reply(position, Direction.LEFT)
         passes = search._after_reply(position, Direction.UP)
@@ -468,7 +468,7 @@ class ReplyValueTest(unittest.TestCase):
         # reply available to it is fatal -- worth the survivor's bonus.
         rows = ["| a   |", "|aBa  |", "| aa  |", "| A   |"]
         position = Position.from_context(_context(rows))
-        search = ThreePlySearch()
+        search = Search()
 
         self.assertEqual(search._reply_value(position), KILL_SCORE)
 
@@ -476,8 +476,8 @@ class ReplyValueTest(unittest.TestCase):
         rows = [_row(""), _row(" A   B"), _row(""), _row("   1")]
         position = Position.from_context(_context(rows))
 
-        hopeful = ThreePlySearch(pessimism=0.0)._reply_value(position)
-        fearful = ThreePlySearch(pessimism=1.0)._reply_value(position)
+        hopeful = Search(pessimism=0.0)._reply_value(position)
+        fearful = Search(pessimism=1.0)._reply_value(position)
 
         self.assertLessEqual(fearful, hopeful)
 
@@ -507,13 +507,13 @@ class CoiledBodyRegressionTest(unittest.TestCase):
     def test_the_one_cell_pocket_is_scored_as_the_death_it_is(self):
         context = self._board()
         position = Position.from_context(context)
-        search = ThreePlySearch()
+        search = Search()
 
         self.assertLess(search._value(position, Direction.LEFT), DEATH_SCORE / 2)
         self.assertGreater(search._value(position, Direction.RIGHT), 0)
 
     def test_the_bot_no_longer_plays_the_move_that_killed_it(self):
-        self.assertEqual(ThreePlySearch().best_move(self._board()), Direction.RIGHT)
+        self.assertEqual(Search().best_move(self._board()), Direction.RIGHT)
 
 
 class ThirdPlyTest(unittest.TestCase):
@@ -545,7 +545,68 @@ class ThirdPlyTest(unittest.TestCase):
         self.assertGreater(context.space_after(Direction.LEFT), 300)
 
     def test_the_search_does_not_step_onto_the_cell_they_are_taking(self):
-        self.assertNotEqual(ThreePlySearch().best_move(self._board()), Direction.DOWN)
+        self.assertNotEqual(Search().best_move(self._board()), Direction.DOWN)
+
+
+class _Recording(Search):
+    """A search that remembers how deep each root move was searched."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.rounds = []
+
+    def _value(self, position, direction, rounds=0):
+        self.rounds.append(rounds)
+        return super()._value(position, direction, rounds)
+
+
+class DepthTest(unittest.TestCase):
+    """Three plies is the floor. `best_move` times that pass and keeps
+    adding rounds while the next is projected to fit the budget -- see
+    game/search.py."""
+
+    def _context(self) -> SafetyContext:
+        return _context([_row(""), _row(" A   1   B"), _row("")])
+
+    def test_a_budget_that_affords_nothing_stops_at_three_plies(self):
+        search = _Recording(time_budget=0.0)
+
+        search.best_move(self._context())
+
+        self.assertEqual(set(search.rounds), {0})
+
+    def test_a_generous_budget_searches_deeper(self):
+        search = _Recording(time_budget=10.0, max_rounds=2)
+
+        search.best_move(self._context())
+
+        self.assertEqual(sorted(set(search.rounds)), [0, 1, 2])
+
+    def test_max_rounds_caps_the_depth_however_fast_the_clock(self):
+        search = _Recording(time_budget=10.0, max_rounds=1)
+
+        search.best_move(self._context())
+
+        self.assertEqual(sorted(set(search.rounds)), [0, 1])
+
+    def test_the_move_is_legal_at_every_depth(self):
+        context = self._context()
+        for rounds in (0, 1, 2):
+            move = Search(time_budget=10.0, max_rounds=rounds).best_move(context)
+            self.assertIn(move, context.survivable_moves, rounds)
+
+    def test_a_leaf_with_rounds_left_is_searched_rather_than_judged(self):
+        position = Position.from_context(self._context())
+        search = Search()
+
+        self.assertEqual(search._deeper(position, 0), search._evaluate(position))
+        self.assertEqual(search._deeper(position, 2), search._reply_value(position, 1))
+
+    def test_there_is_nothing_to_search_once_the_opponent_is_gone(self):
+        position = Position.from_context(self._context()).replacing(theirs=None)
+        search = Search()
+
+        self.assertEqual(search._deeper(position, 3), search._evaluate(position))
 
 
 class OurBestTest(unittest.TestCase):
@@ -555,7 +616,7 @@ class OurBestTest(unittest.TestCase):
         rows = ["| a   |", "|aAa  |", "| a  B|", "|     |"]
         position = Position.from_context(_context(rows))
 
-        self.assertEqual(ThreePlySearch()._our_best(position), DEATH_SCORE)
+        self.assertEqual(Search()._our_best(position), DEATH_SCORE)
 
 
 if __name__ == "__main__":
