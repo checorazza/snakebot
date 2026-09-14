@@ -338,6 +338,13 @@ class StrategySelector:
         return analysis.can_reach_food and analysis.food_opportunity_score >= self.food_threshold
 
 
+def _behind(state: TurnState) -> bool:
+    """Whether we trail on points -- see `game.hesitation` for why a
+    standoff is only worth breaking then."""
+    ours, theirs = (state.score_1, state.score_2) if state.side == "A" else (state.score_2, state.score_1)
+    return ours < theirs
+
+
 class TacticalStrategy(MoveStrategy):
     """Adapts `StrategySelector` to the `bot.strategy.Strategy` interface
     `SnakeBot` expects, so this pipeline can be passed in like any other
@@ -346,7 +353,7 @@ class TacticalStrategy(MoveStrategy):
     tactic's move.
 
     It is also where the one fact carried between turns lives: how long
-    the opponent has been stalling beside the edible digit
+    the opponent has been stalling over the edible digit
     (`game.hesitation`). It is written onto the state before anything
     reads it, so the search prices the race with it.
     """
@@ -356,7 +363,8 @@ class TacticalStrategy(MoveStrategy):
         self._watch = watch or OpponentWatch()
 
     def choose_direction(self, state: TurnState) -> Direction:
-        state.their_delay = self._watch.stalled_turns(state.game_id, state.board, state.side)
+        watched = self._watch.observe(state.game_id, state.board, state.side, behind=_behind(state))
+        state.their_delay = watched.their_delay
         analysis = analyze(state)
         strategy = self._selector.select(state, analysis)
         return strategy.choose_move(state, analysis)

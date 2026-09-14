@@ -510,6 +510,25 @@ class TacticalStrategyWatchTest(unittest.TestCase):
 
         self.assertEqual(fresh.their_delay, 0)
 
+    def test_a_long_standoff_only_counts_while_we_trail(self):
+        from game.hesitation import STANDOFF_TURNS
+
+        board = Board.parse("|A        |\n|    1   B|\n|2 3 4 5  |")  # B hovers seven steps off
+
+        def state(score_1: int) -> TurnState:
+            return TurnState(
+                game_id="g", turn_token="t", board=board, side="A", score_1=score_1, score_2=100,
+            )
+
+        level, behind = TacticalStrategy(), TacticalStrategy()
+        for _ in range(STANDOFF_TURNS + 2):
+            drawn, trailing = state(100), state(50)
+            level.choose_direction(drawn)
+            behind.choose_direction(trailing)
+
+        self.assertEqual(drawn.their_delay, 0)
+        self.assertEqual(trailing.their_delay, 1)
+
 
 class TacticalStrategyTest(unittest.TestCase):
     def test_delegates_to_the_selected_tactic_with_the_computed_analysis(self):
