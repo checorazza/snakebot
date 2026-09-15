@@ -33,7 +33,7 @@ from game.analysis import GameAnalysis, analyze
 from game.direction import Direction, step
 from game.hesitation import OpponentWatch
 from game.safety import SafetyContext
-from game.search import ThreePlySearch
+from game.search import Search
 from game.snake import Snake
 from game.state import TurnState
 
@@ -187,8 +187,8 @@ class FoodStrategy(Strategy):
     `GreedyStrategy` into 55%.
     """
 
-    def __init__(self, search: ThreePlySearch | None = None):
-        self._search = search or ThreePlySearch()
+    def __init__(self, search: Search | None = None):
+        self._search = search or Search()
 
     def choose_move(self, state: TurnState, analysis: GameAnalysis) -> Direction:
         context = SafetyContext.for_turn(state)
