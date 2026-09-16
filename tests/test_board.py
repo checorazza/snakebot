@@ -129,6 +129,23 @@ class DeclaredSizeTest(unittest.TestCase):
         self.assertEqual((board.height, board.width), (2, 3))
 
 
+class MultiplierPickupTest(unittest.TestCase):
+    """`X` marks a multiplier pickup. It is not food and not a snake."""
+
+    def test_finds_every_pickup(self):
+        board = Board.parse("|X 1 X|\n|  A  |")
+
+        self.assertEqual(sorted(board.multiplier_positions()), [(0, 0), (0, 4)])
+
+    def test_a_pickup_is_not_counted_as_food(self):
+        board = Board.parse("|X 1 X|\n|  A  |")
+
+        self.assertEqual(board.food_digits(), {(0, 2): 1})
+
+    def test_a_board_without_pickups_has_none(self):
+        self.assertEqual(Board.parse("|  1  |").multiplier_positions(), [])
+
+
 class TerminalCellsTest(unittest.TestCase):
     """A terminal cell is reached but never passed through -- what a digit
     we may not eat is to the search (see game/search.py)."""

@@ -2,15 +2,23 @@
 
 Confirmed from real match logs: each row is wrapped in `|...|` border
 characters and is `cols` characters wide inside them; there are `rows`
-rows. Cells are `' '` (empty), a digit `'1'`-`'9'` (food), or a snake
-marker -- 'A'/'B' for a head, 'a'/'b' for body -- whichever letter
-belongs to a given side is resolved in `game.snake`, not here.
+rows. Cells are `' '` (empty), a digit `'1'`-`'9'` (food), an `'X'`
+(a multiplier pickup), or a snake marker -- 'A'/'B' for a head, 'a'/'b'
+for body -- whichever letter belongs to a given side is resolved in
+`game.snake`, not here.
 
 Food used to be an unnumbered `'*'`. It is numbered now, and the number
-is the whole of the new rule: only one digit is edible at any moment
-(see `game.sequence`), the rest cost 500 points to touch. So a food
-cell's *value* matters as much as its position, and `food_digits`
-rather than `food_positions` is what the search actually wants.
+is the whole of that rule: only one digit is edible at any moment (see
+`game.sequence`), the rest cost 500 points to touch. So a food cell's
+*value* matters as much as its position, and `food_digits` rather than
+`food_positions` is what the search actually wants.
+
+Two `'X'` pickups sit on the board alongside the food. They are not food:
+taking one pays a flat 50, does not grow the snake, and raises the
+eater's score multiplier by a step for the rest of the match. They are
+never a hazard, so nothing here or in `game.safety` needs to avoid one --
+see `game.sequence` for what they are worth, which is a great deal more
+than the 50.
 
 The size is **not** fixed: every match is dealt a board with each side
 drawn between 12 and 20, and it needn't be square. Nothing here assumes
@@ -30,6 +38,7 @@ from collections import deque
 from dataclasses import dataclass, field
 
 FOOD_MARKERS = "123456789"
+MULTIPLIER_MARKER = "X"
 
 
 @dataclass
@@ -74,6 +83,11 @@ class Board:
 
     def food_positions(self) -> list[tuple[int, int]]:
         return self.find_all(*FOOD_MARKERS)
+
+    def multiplier_positions(self) -> list[tuple[int, int]]:
+        """Every cell holding a multiplier pickup. Two, in every board the
+        server has dealt since the rule came in."""
+        return self.find_all(MULTIPLIER_MARKER)
 
     def food_digits(self) -> dict[tuple[int, int], int]:
         """Every food cell and the digit written on it."""
