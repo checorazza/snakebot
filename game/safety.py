@@ -27,7 +27,7 @@ from dataclasses import dataclass
 
 from game.board import Board
 from game.direction import Direction, step
-from game.sequence import FIRST_WANTED
+from game.sequence import FIRST_MULTIPLIER, FIRST_WANTED
 from game.snake import Snake, opponent_snake, own_snake
 from game.state import TurnState
 
@@ -47,11 +47,14 @@ class SafetyContext:
     wanted: int = FIRST_WANTED
     their_delay: int = 0  # see `TurnState.their_delay`
     moves_left: int | None = None  # see `TurnState.moves_left`
+    multiplier: int = FIRST_MULTIPLIER  # see `TurnState.multiplier`
+    their_multiplier: int = FIRST_MULTIPLIER
 
     @property
     def safe_moves(self) -> list[Direction]:
         """Directions that don't die on the very next move and don't
-        swallow a digit we aren't allowed to eat.
+        swallow a digit we aren't allowed to eat. A multiplier pickup is
+        never struck off: it is free points and a permanent raise.
 
         The two are not equal footing: dying is disqualifying, a wrong
         digit merely costs 500, so the wrong-digit filter only applies
@@ -115,6 +118,8 @@ class SafetyContext:
             wanted=state.wanted,
             their_delay=state.their_delay,
             moves_left=state.moves_left,
+            multiplier=state.multiplier,
+            their_multiplier=state.their_multiplier,
         )
 
 
