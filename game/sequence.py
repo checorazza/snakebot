@@ -20,6 +20,13 @@ Read off 26 logged matches under the numbered rules, not guessed:
   elsewhere on the board, leaving the window exactly as it was.
 * Every logged game opens on 1.
 
+Alongside the digits the board carries two `X` pickups, which are a
+different thing entirely: flat 50 points, no growth, and one more step on
+the eater's score multiplier. The multiplier is per snake, permanent, and
+multiplies food points only -- so its real worth is not the 50 but every
+digit still to be eaten, which is why `game.search` prices it against the
+bites left in the game rather than against the pickup's face value.
+
 Two things follow that are easy to get backwards. The board always holds
 the next five digits we need, in order, so there is always a run to take
 and the game is never stuck -- it is a pure race. And because the cycle is
@@ -34,9 +41,15 @@ DIGITS = 9
 WINDOW = 5  # how many of them are on the board at once
 FIRST_WANTED = 1
 
-CORRECT_DIGIT_POINTS = 100  # times the digit itself
+CORRECT_DIGIT_POINTS = 100  # times the digit itself, times the multiplier
 TURN_POINTS = 1  # what an ordinary, non-eating move pays
 WRONG_DIGIT = -500
+
+# A multiplier pickup pays this flat, and raises the eater's multiplier by
+# one step for the rest of the match. Both snakes start at `FIRST_MULTIPLIER`
+# and each keeps its own; a wrong digit does not reset it.
+MULTIPLIER_POINTS = 50
+FIRST_MULTIPLIER = 1
 
 
 def following(digit: int) -> int:
@@ -73,9 +86,23 @@ def edible(board: Board, wanted: int) -> list[tuple[int, int]]:
     return [cell for cell, digit in board.food_digits().items() if digit == wanted]
 
 
-def score_for(digit: int, wanted: int) -> int:
-    """What eating `digit` is worth when `wanted` is the edible one."""
-    return digit * CORRECT_DIGIT_POINTS if digit == wanted else WRONG_DIGIT
+def score_for(digit: int, wanted: int, multiplier: int = FIRST_MULTIPLIER) -> int:
+    """What eating `digit` is worth when `wanted` is the edible one.
+
+    The multiplier applies to food and to nothing else: a correct digit
+    pays `digit * 100 * multiplier`, and the 500-point fine for any other
+    digit is flat however high the multiplier has climbed. So is the +1 a
+    plain move pays, and so is the 50 a pickup pays.
+    """
+    if digit != wanted:
+        return WRONG_DIGIT
+    return digit * CORRECT_DIGIT_POINTS * multiplier
+
+
+def after_pickup(multiplier: int) -> int:
+    """The multiplier once a pickup has been taken: one step up. It only
+    ever climbs -- there is nothing in the game that lowers it."""
+    return multiplier + 1
 
 
 def after_eating(digit: int, wanted: int) -> int:

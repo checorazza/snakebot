@@ -5,8 +5,11 @@ import unittest
 
 from game.board import Board
 from game.sequence import (
+    FIRST_MULTIPLIER,
     FIRST_WANTED,
+    MULTIPLIER_POINTS,
     WRONG_DIGIT,
+    after_pickup,
     after_eating,
     edible,
     following,
@@ -73,6 +76,28 @@ class ScoreForTest(unittest.TestCase):
 
     def test_a_nine_is_worth_nine_times_a_one(self):
         self.assertEqual(score_for(9, wanted=9), 9 * score_for(1, wanted=1))
+
+
+class MultiplierTest(unittest.TestCase):
+    """A pickup pays a flat 50 and buys a step of multiplier; the
+    multiplier applies to food and to nothing else."""
+
+    def test_a_correct_digit_is_multiplied(self):
+        self.assertEqual(score_for(9, wanted=9, multiplier=3), 2700)
+        self.assertEqual(score_for(1, wanted=1, multiplier=7), 700)
+
+    def test_a_wrong_digit_costs_the_same_however_high_it_is(self):
+        self.assertEqual(score_for(4, wanted=9, multiplier=9), WRONG_DIGIT)
+
+    def test_scoring_without_a_multiplier_is_scoring_at_one(self):
+        self.assertEqual(score_for(6, wanted=6), score_for(6, wanted=6, multiplier=FIRST_MULTIPLIER))
+
+    def test_a_pickup_moves_the_multiplier_one_step(self):
+        self.assertEqual(after_pickup(FIRST_MULTIPLIER), 2)
+        self.assertEqual(after_pickup(9), 10)
+
+    def test_the_pickup_itself_pays_a_flat_fifty(self):
+        self.assertEqual(MULTIPLIER_POINTS, 50)
 
 
 class AfterEatingTest(unittest.TestCase):
