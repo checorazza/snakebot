@@ -69,7 +69,15 @@ from game.chain import DEFAULT_DECAY, best_chain
 from game.board import Board
 from game.direction import Direction, step
 from game.safety import SafetyContext
-from game.sequence import FIRST_WANTED, WRONG_DIGIT, after_eating, score_for
+from game.sequence import (
+    FIRST_MULTIPLIER,
+    FIRST_WANTED,
+    MULTIPLIER_POINTS,
+    WRONG_DIGIT,
+    after_eating,
+    after_pickup,
+    score_for,
+)
 
 Cell = tuple[int, int]
 
@@ -130,6 +138,38 @@ PESSIMISM = 0.15
 # arena against the frozen bot; see docs/algoritmo.md.
 CORRIDOR_WEIGHT = 40.0
 
+# What one more step of score multiplier is worth, and therefore what a
+# pickup on the board is worth: not its flat 50, but every digit we still
+# have time to eat.
+#
+# The arithmetic is simple because the multiplier is linear. Going from x2
+# to x3 adds one more copy of every future bite's face value, exactly as
+# going from x1 to x2 does, so the gain does not depend on how high the
+# multiplier already is -- only on how much game is left. A bite is worth
+# about 430 points of face value (the logged average digit is 4.3) and
+# falls about every 15 moves, so early in a match a pickup is worth
+# thousands and near the end it is worth its 50.
+#
+# `PICKUP_WEIGHT` scales that estimate. At 1.0 the bot is told the honest
+# figure, which is large enough to outweigh every other term on the board
+# -- deliberately, since it is: a pickup taken on move 10 roughly doubles
+# the rest of the match. Certain death still short-circuits ahead of it
+# (`_evaluate` returns before the terms are summed), so the weight only
+# trades a pickup against risk, never against a known loss.
+#
+# The trap this module has fallen into twice, and did again here: a term
+# for *approaching* a prize, with nothing crediting the prize once it is
+# taken, makes the bot hover beside it collecting the promise. Priced that
+# way, standing next to a pickup was worth 1838 and taking it worth 50,
+# and the bot circled one for a whole game without touching it. So the
+# multiplier it already holds is worth the same thing on every leaf
+# (`_held_multiplier`): taking a pickup raises that term by exactly what
+# the approach term was promising, and since the approach is discounted
+# by distance while the holding is not, taking always beats waiting.
+TURNS_PER_BITE = 15.0
+AVERAGE_BITE_POINTS = 430.0
+PICKUP_WEIGHT = 1.0
+
 # How long a turn may take, in seconds, and what a further round costs as
 # a multiple of the one before it.
 #
@@ -166,7 +206,10 @@ class Position:
     mine: Body
     theirs: Body | None
     food: tuple[tuple[Cell, int], ...]  # (cell, digit), frozen so Position stays hashable
+    pickups: frozenset[Cell] = frozenset()  # the `X` cells, a step of multiplier each
     wanted: int = FIRST_WANTED  # shared: one cycle, both snakes
+    multiplier: int = FIRST_MULTIPLIER  # ours; every digit we eat pays this many times
+    their_multiplier: int = FIRST_MULTIPLIER
     their_delay: int = 0  # turns the opponent is expected to keep stalling (`game.hesitation`)
     moves_left: int | None = None  # our moves left in the game; None for no horizon
 
@@ -196,7 +239,10 @@ class Position:
             mine=order_body(context.me.head, context.me.occupied),
             theirs=order_body(opponent.head, opponent.occupied) if opponent else None,
             food=tuple(sorted(context.board.food_digits().items())),
+            pickups=frozenset(context.board.multiplier_positions()),
             wanted=context.wanted if wanted is None else wanted,
+            multiplier=context.multiplier,
+            their_multiplier=context.their_multiplier,
             their_delay=context.their_delay,
             moves_left=context.moves_left,
         )
@@ -236,6 +282,7 @@ class Search:
         space_weight: float = SPACE_WEIGHT,
         pessimism: float = PESSIMISM,
         corridor_weight: float = CORRIDOR_WEIGHT,
+        pickup_weight: float = PICKUP_WEIGHT,
         time_budget: float = TIME_BUDGET,
         max_rounds: int = MAX_ROUNDS,
     ):
@@ -245,6 +292,7 @@ class Search:
         self._space_weight = space_weight
         self._pessimism = pessimism
         self._corridor_weight = corridor_weight
+        self._pickup_weight = pickup_weight
         self._time_budget = time_budget
         self._max_rounds = max_rounds
 
@@ -284,14 +332,29 @@ class Search:
         """Our move: what it scores, and the position it leaves.
 
         Scoring is `game.sequence`'s, so taking the wanted digit pays
-        `digit * 100` and taking any other costs 500 -- and either way the
-        cycle moves on, because a swallowed digit is gone from the board
-        whether or not it was the one we wanted.
+        `digit * 100 * multiplier` and taking any other costs a flat 500.
+        Only the right one moves the cycle on; the wrong one leaves the
+        window exactly where it was. Either way the piece leaves *that
+        cell*, which is all the board below models.
+
+        A multiplier pickup is the third thing a step can land on. It pays
+        its flat 50 here; what it is really worth -- a step of multiplier
+        on every digit still to come -- is priced at the leaf by
+        `_pickup_value`, because it is a claim on the rest of the match
+        rather than points banked now. It does not grow the snake, which
+        `_stepped` already gets right: a pickup is not food, so nothing is
+        swallowed and the tail advances as on any ordinary move.
         """
         mine, eaten = _stepped(position.mine, direction, position.digits)
+        if mine.head in position.pickups:
+            return float(MULTIPLIER_POINTS), position.replacing(
+                mine=mine,
+                pickups=position.pickups - {mine.head},
+                multiplier=after_pickup(position.multiplier),
+            )
         if eaten is None:
             return 0.0, position.replacing(mine=mine)
-        return float(score_for(eaten, position.wanted)), position.replacing(
+        return float(score_for(eaten, position.wanted, position.multiplier)), position.replacing(
             mine=mine,
             food=position.without(mine.head),
             wanted=after_eating(eaten, position.wanted),
@@ -324,6 +387,13 @@ class Search:
         blocked = frozenset(position.mine) | frozenset(theirs.cells[1:])
         if _dies(position.board, theirs.head, blocked):
             return None
+        if theirs.head in position.pickups:
+            took = position.replacing(
+                theirs=theirs,
+                pickups=position.pickups - {theirs.head},
+                their_multiplier=after_pickup(position.their_multiplier),
+            )
+            return self._our_best(took, rounds) - float(MULTIPLIER_POINTS)
         if eaten is None:
             return self._our_best(position.replacing(theirs=theirs), rounds)
         answered = position.replacing(
@@ -331,7 +401,9 @@ class Search:
             food=position.without(theirs.head),
             wanted=after_eating(eaten, position.wanted),
         )
-        return self._our_best(answered, rounds) - float(score_for(eaten, position.wanted))
+        return self._our_best(answered, rounds) - float(
+            score_for(eaten, position.wanted, position.their_multiplier)
+        )
 
     def _our_best(self, position: Position, rounds: int = 0) -> float:
         """The third ply: the best we can do once they have answered.
@@ -401,6 +473,7 @@ class Search:
         cells = max(position.board.height * position.board.width, 1)
         return (
             self._food_weight * _food_value(position, reach, theirs, self._food_decay)
+            + self._pickup_weight * _multiplier_value(position, reach, theirs, self._food_decay)
             + self._territory_weight * _territory(reach, theirs) / cells
             + self._space_weight * _room(reach, fines) / cells
         )
@@ -557,11 +630,91 @@ def _food_value(
     """
     if not position.food:
         return 0.0
+    return _run_value(position, reach, theirs, decay) * position.multiplier
+
+
+def _run_value(
+    position: Position,
+    reach: dict[Cell, int],
+    theirs: dict[Cell, int] | None,
+    decay: float,
+) -> float:
     chain = best_chain(
         position.digits, position.wanted, reach, decay,
         their_reach=theirs, their_delay=position.their_delay, horizon=position.moves_left,
     )
     return chain.value if chain else 0.0
+
+
+def _multiplier_value(
+    position: Position,
+    reach: dict[Cell, int],
+    theirs: dict[Cell, int] | None,
+    decay: float,
+) -> float:
+    """What the multiplier is worth here: the steps we already hold over
+    the opponent, plus the best pickup still on the board."""
+    return _held_multiplier(position) + _pickup_value(position, reach, theirs, decay)
+
+
+def _held_multiplier(position: Position) -> float:
+    """The steps we hold, less the steps they hold, each worth every digit
+    there is still time to eat.
+
+    Being on every leaf is the point. It is the same number for every move
+    that doesn't take a pickup, so it changes no ordinary decision -- but
+    the move that *does* take one raises it by a full step, which is what
+    stops the approach term below being a promise the bot can collect
+    forever without ever cashing it.
+
+    Their steps are subtracted because the multiplier, unlike the digit
+    cycle, is not shared: a pickup they take is worth the same to them as
+    it would have been to us, and nothing about our own scoring flips sign
+    when they take one -- which is what made netting their *food* run a
+    disaster (see `_food_value`).
+    """
+    steps = position.multiplier - position.their_multiplier
+    return steps * _remaining_food(position, 0)
+
+
+def _pickup_value(
+    position: Position,
+    reach: dict[Cell, int],
+    theirs: dict[Cell, int] | None,
+    decay: float,
+) -> float:
+    """The best pickup we would reach first, discounted by how far off it
+    is. A pickup the opponent is nearer to is theirs, and there are two on
+    the board, so conceding one is not conceding the rule -- and taking
+    one *is* the denial, since a step we take is a step they never get.
+    """
+    ours = [(cell, reach[cell]) for cell in position.pickups if cell in reach]
+    if not ours:
+        return 0.0
+    return max(_one_pickup(position, cell, steps, theirs, decay) for cell, steps in ours)
+
+
+def _one_pickup(
+    position: Position,
+    cell: Cell,
+    steps: int,
+    theirs: dict[Cell, int] | None,
+    decay: float,
+) -> float:
+    if theirs is not None and theirs.get(cell, _UNREACHABLE) < steps:
+        return 0.0
+    return (MULTIPLIER_POINTS + _remaining_food(position, steps)) * decay ** steps
+
+
+def _remaining_food(position: Position, steps: int) -> float:
+    """What one step of multiplier pays: every digit there is still time to
+    eat after `steps` moves, at the average face value of a bite. Zero once
+    the game is too short to eat again, which is when a pickup really is
+    worth only its 50."""
+    if position.moves_left is None:
+        return 0.0
+    left = max(0, position.moves_left - steps)
+    return left / TURNS_PER_BITE * AVERAGE_BITE_POINTS
 
 
 def _territory(reach: dict[Cell, int], theirs: dict[Cell, int] | None) -> int:

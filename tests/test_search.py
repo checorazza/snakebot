@@ -11,6 +11,9 @@ from game.search import (
     Search,
     _doomed,
     _exits,
+    _held_multiplier,
+    _pickup_value,
+    _reach,
     _food_value,
     _stepped,
     _their_reach,
@@ -558,6 +561,115 @@ class _Recording(Search):
     def _value(self, position, direction, rounds=0):
         self.rounds.append(rounds)
         return super()._value(position, direction, rounds)
+
+
+class MultiplierTest(unittest.TestCase):
+    """A pickup pays 50 now and a step of multiplier for the rest of the
+    match -- see game/search.py for why both halves have to be priced."""
+
+    def _context(self, rows: list[str], side: str = "A", **extra) -> SafetyContext:
+        state = TurnState(
+            game_id="g", turn_token="t", board=Board.parse("\n".join(rows)),
+            side=side, score_1=0, score_2=0, remaining_moves=200, **extra,
+        )
+        return SafetyContext.for_turn(state)
+
+    BESIDE = [_row(""), _row(" AX      B"), _row("1 2 3 4 5")]
+
+    def test_the_pickups_are_read_onto_the_position(self):
+        position = Position.from_context(self._context(self.BESIDE))
+
+        self.assertEqual(position.pickups, frozenset({(1, 2)}))
+
+    def test_taking_one_pays_fifty_and_steps_the_multiplier(self):
+        position = Position.from_context(self._context(self.BESIDE))
+
+        gained, after = Search()._advanced(position, Direction.RIGHT)
+
+        self.assertEqual(gained, 50.0)
+        self.assertEqual(after.multiplier, 2)
+        self.assertEqual(after.pickups, frozenset())
+
+    def test_taking_one_does_not_grow_the_snake(self):
+        position = Position.from_context(self._context(self.BESIDE))
+
+        _, after = Search()._advanced(position, Direction.RIGHT)
+
+        self.assertEqual(len(after.mine), len(position.mine))
+
+    def test_a_digit_pays_its_face_value_times_the_multiplier(self):
+        rows = [_row(""), _row(" A3      B"), _row("")]
+        position = Position.from_context(self._context(rows), 3).replacing(multiplier=4)
+
+        gained, _ = Search()._advanced(position, Direction.RIGHT)
+
+        self.assertEqual(gained, 1200.0)
+
+    def test_a_wrong_digit_costs_the_same_however_high_the_multiplier(self):
+        rows = [_row(""), _row(" A3      B"), _row("")]
+        position = Position.from_context(self._context(rows), 8).replacing(multiplier=6)
+
+        gained, _ = Search()._advanced(position, Direction.RIGHT)
+
+        self.assertEqual(gained, -500.0)
+
+    def test_holding_a_step_is_worth_what_approaching_one_promises(self):
+        # The trap this cost a whole game to find: with only an approach
+        # term, standing beside a pickup was worth 1838 and taking it 50,
+        # so the bot circled one all match. Taking it must win.
+        context = self._context(self.BESIDE)
+
+        self.assertEqual(Search().best_move(context), Direction.RIGHT)
+
+    def test_the_held_term_counts_our_steps_against_theirs(self):
+        position = Position.from_context(self._context(self.BESIDE))
+        level = position.replacing(multiplier=3, their_multiplier=3)
+        ahead = position.replacing(multiplier=4, their_multiplier=3)
+        behind = position.replacing(multiplier=3, their_multiplier=4)
+
+        self.assertEqual(_held_multiplier(level), 0.0)
+        self.assertGreater(_held_multiplier(ahead), 0.0)
+        self.assertEqual(_held_multiplier(behind), -_held_multiplier(ahead))
+
+    def test_a_pickup_is_worth_less_the_further_off_it_is(self):
+        near = Position.from_context(self._context(self.BESIDE))
+        far = Position.from_context(self._context([_row(""), _row(" A      XB"), _row("")]))
+        search = Search()
+
+        def worth(position):
+            reach = _reach(position, fenced=True)
+            return _pickup_value(position, reach, _their_reach(position, True), search._food_decay)
+
+        self.assertGreater(worth(near), worth(far))
+
+    def test_a_pickup_is_worth_only_its_fifty_once_the_game_is_over(self):
+        position = Position.from_context(self._context(self.BESIDE)).replacing(moves_left=0)
+        reach = _reach(position, fenced=True)
+
+        worth = _pickup_value(position, reach, _their_reach(position, True), 0.9)
+
+        self.assertAlmostEqual(worth, 50.0 * 0.9 ** reach[(1, 2)])
+
+    def test_a_pickup_the_opponent_is_nearer_to_is_theirs(self):
+        rows = [_row(""), _row(" A     X B"), _row("")]
+        position = Position.from_context(self._context(rows))
+        reach = _reach(position, fenced=True)
+
+        worth = _pickup_value(position, reach, _their_reach(position, True), 0.9)
+
+        self.assertEqual(worth, 0.0)
+
+    def test_their_pickup_is_charged_against_us(self):
+        rows = [_row(""), _row(" A     XB "), _row("")]
+        position = Position.from_context(self._context(rows))
+        search = Search()
+
+        took = search._after_reply(position, Direction.LEFT)
+        passed = search._after_reply(position, Direction.UP)
+
+        self.assertIsNotNone(took)
+        self.assertIsNotNone(passed)
+        self.assertLess(took, passed)
 
 
 class DepthTest(unittest.TestCase):
