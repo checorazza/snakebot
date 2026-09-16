@@ -18,10 +18,15 @@ cada movimiento y cómo se mide si un cambio es una mejora.
 
 El bot se conecta por websocket al servidor del challenge. En cada turno
 recibe un tablero en texto —de medida variable, sorteada por partida— y
-responde con una dirección. Gana el que
-tenga más puntos cuando se agotan los 300 movimientos, y morir cuesta tanto
-(1500 puntos de diferencia) que casi toda la lógica está construida alrededor
-de no hacerlo.
+responde con una dirección. Gana el que tenga más puntos cuando se agotan los
+300 movimientos.
+
+Dos reglas mandan sobre todo lo demás. Morir cuesta 1500 puntos de diferencia,
+así que buena parte de la lógica está construida alrededor de no hacerlo. Y
+desde las reglas **v4** hay un multiplicador de puntaje, permanente y por
+jugador, que se sube comiendo los `X` del tablero: multiplica sólo la comida,
+pero como la multiplica para toda la partida, un `X` agarrado temprano vale
+más que cualquier otra cosa que haya en el tablero en ese momento.
 
 La decisión de cada turno pasa por tres etapas:
 
@@ -36,9 +41,9 @@ La decisión de cada turno pasa por tres etapas:
    movimiento posible, deja que el rival responda, juega nuestra mejor
    continuación y puntúa el tablero resultante.
 
-Todo lo que se afirma acá sobre las reglas salió de leer los logs de partidas
-reales, no de la documentación del challenge, que no detalla la variante de
-Snake que se juega.
+El puntaje está documentado por el challenge desde v4. El resto de lo que se
+afirma acá sobre las reglas —la geometría, el orden de los turnos, qué mata—
+salió de leer los logs de partidas reales.
 
 ## Convenciones de estos documentos
 

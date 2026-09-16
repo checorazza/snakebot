@@ -111,6 +111,18 @@ un script que registre `frozenbot.tactics.TacticalStrategy` como rival en
 `ThreePlySearch`, o parcheando las constantes de `game.chain`, que la copia
 congelada no ve.
 
+Cuando lo que se quiere medir es **una regla nueva y no un parámetro**, hay un
+control más barato y más limpio que la copia congelada: el mismo bot con el
+término correspondiente en 0. Para el multiplicador de v4 eso es
+`Search(pickup_weight=0.0)` — código idéntico, misma profundidad, mismo todo,
+pero ciego al pickup. La diferencia que mida es la regla y nada más, sin la
+duda de si la copia congelada perdió por eso o por alguna de las otras diez
+cosas que cambiaron desde que se congeló.
+
+Ojo con una trampa que no tiene la copia congelada: el control ciego **sigue
+cobrando el multiplicador si pisa un `X` de casualidad**, y está bien que así
+sea. Lo que no ve es que le conviene buscarlo.
+
 ### 3. La arena no es el campeonato
 
 Los rivales de la arena son las otras estrategias de este repositorio. Sirven
@@ -140,7 +152,12 @@ puntuales que leen `logs/`. Las preguntas que más rindieron:
 - **¿Perdemos por puntos o por muerte?** Se distingue mirando
   `remaining_moves` en el último turno: si es mayor a 3, la partida se cortó
   porque alguien murió.
-- **¿Cuánta comida comió cada uno?** Los saltos de +100 en el marcador.
+- **¿Cuánta comida comió cada uno?** Los saltos del marcador. Desde v4 hay
+  que dividir por el multiplicador del que comió antes de leer el dígito: un
+  salto de +1800 puede ser un `9` con x2 o un `6` con x3. `multiplier_1` y
+  `multiplier_2` vienen en cada turno, así que no hay que reconstruirlo. Un
+  salto de exactamente +50 es un pickup, no comida, y **no** hizo crecer a
+  nadie.
 - **¿Contra quién perdemos?** Agrupar por rival antes de sacar conclusiones
   generales. En un campeonato de 142 partidas, dos rivales concentraban 59 de
   las 63 derrotas; contra el resto el récord era 33-4-2. Promediar todo junto

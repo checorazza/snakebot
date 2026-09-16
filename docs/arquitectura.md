@@ -91,6 +91,10 @@ ocupar en su próxima jugada).
   está disponible con `contested=False`.
 - `uncontested_moves` — las jugadas seguras que además dejan lugar para todo
   nuestro cuerpo después de que el rival responda.
+- `multiplier` / `their_multiplier` — los multiplicadores de v4, tal cual
+  llegan del payload. Son lo único del estado que no se lee del tablero, así
+  que viajan acá para que `game.search` no tenga que ir a buscar el
+  `TurnState`.
 
 ### `game.analysis.GameAnalysis`
 

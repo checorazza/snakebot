@@ -1,10 +1,12 @@
 # Reglas del juego y protocolo
 
-La documentación del challenge describe el protocolo websocket pero no detalla
-la variante de Snake. Todo lo que sigue se reconstruyó leyendo los logs de
-partidas reales guardados en `logs/`, y está replicado en
-[`training/arena.py`](../training/arena.py), que sirve de especificación
-ejecutable.
+La documentación del challenge describe el protocolo websocket y, desde la
+versión **v4** de las reglas (vigente desde el 16/09/2026), también el puntaje.
+El resto —la geometría del tablero, el orden de los turnos, qué mata— se
+reconstruyó leyendo los logs de partidas reales guardados en `logs/`. Todo está
+replicado en [`training/arena.py`](../training/arena.py), que sirve de
+especificación ejecutable: si esta página y el arena no coinciden, el arena
+manda, porque es lo que se testea.
 
 ## El tablero
 
@@ -12,31 +14,34 @@ Llega como texto en el campo `board` de cada evento `your_turn`:
 
 ```
 |               |
-|aaA            |
+|aaA         3  |
 |               |
-|        *      |
-|  *            |
+|        5      |
+|  1        X   |
+|               |
+|          4    |
+|               |
+|   X           |
+|               |
+|      2        |
 |               |
 |               |
-|               |
-|               |
-|               |
-|               |
-|               |
-|               |
-|   *        Bbb|
+|            Bbb|
 |               |
 ```
 
 - Cada fila envuelta en `|`. **El tamaño se sortea por partida**: cada lado
   entre 12 y 20, y no necesariamente cuadrado (`15x18` es tan válido como
   `15x15`). Nada en el código asume una medida fija.
-- `' '` celda vacía, `'*'` comida.
+- `' '` celda vacía.
+- `'1'`..`'9'` comida. **Siempre hay exactamente 5 dígitos**, y no cualquiera
+  cinco: ver [el ciclo de dígitos](#el-ciclo-de-dígitos) más abajo.
+- `'X'` un *pickup* de multiplicador. **Siempre hay exactamente 2.**
 - `'A'`/`'B'` son las cabezas, `'a'`/`'b'` los cuerpos. El campo `side` del
   evento dice cuál de las dos letras es la nuestra.
-- Siempre hay **exactamente 3 comidas** en el tablero. La que se come
-  reaparece en el mismo turno en una celda libre al azar, así que el total
-  nunca cambia.
+
+Lo que se come reaparece en el mismo turno en una celda libre al azar, así que
+esos dos totales nunca cambian.
 
 El servidor además declara la medida en el campo `board_size` de cada
 `your_turn`, como `"15x18"` (filas por columnas). Conviene usarla y no sólo
@@ -52,6 +57,55 @@ guardadas se siguen reproduciendo.
 El parseo vive en [`game/board.py`](../game/board.py), la lectura del payload
 en [`game/state.py`](../game/state.py) y la ubicación de cada serpiente en
 [`game/snake.py`](../game/snake.py).
+
+## El ciclo de dígitos
+
+Las cinco comidas del tablero son siempre cinco valores **consecutivos**
+contando 1..9 y dando la vuelta de 9 a 1: `12345`, `45678`, `89123`. De los
+cinco **sólo se puede comer uno**: el que arranca la corrida. En el tablero de
+arriba la ventana es `12345`, así que el dígito servido es el `1`.
+
+- Comerlo paga y corre la ventana un lugar: aparece el dígito que sigue al
+  último y desaparece el comido. Después de comer el `1`, la ventana es
+  `23456` y el dígito servido pasa a ser el `2`.
+- **El ciclo es uno solo y es compartido.** Las dos serpientes corren por el
+  mismo dígito, y el que lo come corre la ventana para los dos. No existe acá
+  una comida que le interese a un solo lado: toda comida está disputada por
+  definición.
+- Comer cualquiera de los otros cuatro cuesta −500 y **no** mueve el ciclo. La
+  pieza tampoco se consume: el mismo valor reaparece en otro lado.
+- Toda partida registrada abre en el `1`.
+
+Como el tablero siempre tiene los próximos cinco dígitos que vamos a necesitar,
+en orden, nunca hay una posición trabada: es una carrera pura. El parseo y el
+puntaje están en [`game/sequence.py`](../game/sequence.py).
+
+## El multiplicador
+
+Los dos `X` del tablero son otra cosa completamente distinta de la comida.
+Comer uno:
+
+- paga **50 puntos fijos**, sin importar nada más;
+- **no hace crecer** a la serpiente;
+- sube un escalón el multiplicador **de quien lo comió** (x2, después x3, y
+  así, sin techo), para el resto de la partida;
+- hace aparecer un `X` de reemplazo en otro lado, así que siempre quedan dos.
+
+El multiplicador es **por jugador**, es permanente, acumula, y comer un dígito
+equivocado **no lo resetea**. Multiplica **sólo los puntos de comida**: un `9`
+acertado con x3 paga 2700. Los 50 del pickup, el +1 por turno y los −500 del
+dígito equivocado no se multiplican nunca.
+
+De ahí sale lo único que hay que entender para jugarlo bien: **los 50 no son el
+premio**. El premio es cada dígito que todavía queda por comer, cobrado un
+escalón más caro. Un pickup agarrado en la jugada 10 vale un orden de magnitud
+más que el mismo pickup agarrado en la 290, y por eso `game.search` lo tasa
+contra las mordidas que quedan en la partida y no contra su valor de cara —
+ver la sección del multiplicador en [algoritmo.md](algoritmo.md).
+
+Los dos multiplicadores llegan en el payload como `multiplier_1` y
+`multiplier_2`, los dos arrancando en 1. Son **el único pedazo del estado que
+no se puede leer del tablero**.
 
 ## Posiciones iniciales
 
@@ -101,20 +155,25 @@ Saber *qué* celda es la cola es más difícil de lo que parece; ver
 
 ## Puntaje
 
-| Evento | Puntos |
-| --- | --- |
-| Sobrevivir un turno | +1 |
-| Comer | +100 |
-| Morir | −500 para quien muere |
-| Que muera el rival | +1000 para quien sobrevive |
+| Evento | Puntos | ¿Lo multiplica el multiplicador? |
+| --- | --- | --- |
+| Sobrevivir un turno | +1 | no |
+| Comer el dígito servido | +`dígito` × 100 | **sí** |
+| Comer cualquier otro dígito | −500 | no |
+| Comer un `X` | +50 | no |
+| Morir | −500 para quien muere | no |
+| Que muera el rival | +1000 para quien sobrevive | no |
 
-Morir mueve el marcador **1500 puntos**, o sea quince comidas. Una partida
-completa reparte como mucho 150 puntos por supervivencia, así que el resultado
-lo definen la comida y las muertes, en ese orden de frecuencia y en el orden
-inverso de peso.
+Morir mueve el marcador 1500 puntos. Antes de v4 eso eran quince comidas y
+sobrevivir dominaba todo lo demás; ahora un solo `9` con x3 paga 2700, así que
+el peso relativo cambió y **la comida puede valer más que una muerte**. El +1
+por turno sigue siendo ruido: 150 puntos en toda la partida.
 
-Gana quien tenga más puntos cuando `remaining_moves` llega a 0, o el
-sobreviviente si el otro muere antes.
+Gana quien tenga **más puntos** cuando `remaining_moves` llega a 0. Morir no es
+perder automáticamente: es un golpe de 1500 al marcador y nada más, y en los
+logs hay partidas ganadas por el que murió. El −500 propio lo confirman los
+logs; el +1000 al sobreviviente es la lectura de los marcadores finales y no
+está verificado jugada por jugada.
 
 ## Muerte
 
@@ -171,6 +230,7 @@ de ese turno.
 < {"event": "your_turn", "data": {"board": "...", "remaining_moves": 300,
    "board_size": "15x18", "side": "A", "player_1": "beto@x.com", "score_1": 0,
    "player_2": "ana@x.com", "score_2": 0,
+   "multiplier_1": 1, "multiplier_2": 1,
    "turn_token": "t_01", "game_id": "g_9f"}}
 
 > {"action": "move", "data": {"game_id": "g_9f",

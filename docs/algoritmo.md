@@ -1,10 +1,18 @@
 # El algoritmo
 
 La idea de fondo: una buena jugada de Snake no es la que se acerca a la
-comida, es la que maximiza los puntos esperados. Como morir mueve el marcador
-1500 puntos y una comida sólo 100, sobrevivir domina casi siempre — pero
-"sobrevivir" no puede volverse dar vueltas sin comer, porque las partidas se
-deciden por diferencia de comida.
+comida, es la que maximiza los puntos esperados. Morir mueve el marcador 1500
+puntos, así que sobrevivir domina casi siempre — pero "sobrevivir" no puede
+volverse dar vueltas sin comer, porque las partidas se deciden por diferencia
+de comida.
+
+Desde las reglas **v4** ese "casi siempre" es bastante menos holgado: una
+comida ya no vale 100 sino `dígito × 100 × multiplicador`, y un `9` con x3
+paga 2700, más que la muerte entera. El equilibrio entre miedo y hambre se
+corrió hacia el hambre, y encima aparecieron los pickups `X`, que no dan
+puntos casi (50) pero cambian el precio de todo lo que viene después. Ver
+[reglas-del-juego.md](reglas-del-juego.md) para las reglas y
+[El multiplicador](#el-multiplicador) más abajo para cómo se tasa.
 
 La decisión de cada turno tiene dos niveles: **qué situación es** y, dentro de
 esa situación, **qué jugada**.
@@ -111,7 +119,8 @@ que vale una comida de verdad:
 
 | Término | Peso | Qué mide |
 | --- | --- | --- |
-| Comida | `FOOD_WEIGHT = 1.0` | Lo que valen los dígitos que vamos a ganar en la carrera por la ventana, cada uno descontado `0.90 ** turnos` ([`game/chain.py`](../game/chain.py), ver abajo) |
+| Comida | `FOOD_WEIGHT = 1.0` | Lo que valen los dígitos que vamos a ganar en la carrera por la ventana, cada uno descontado `0.90 ** turnos` ([`game/chain.py`](../game/chain.py), ver abajo), **por nuestro multiplicador** |
+| Multiplicador | `PICKUP_WEIGHT = 1.0` | Los escalones que ya tenemos de ventaja, más el mejor `X` que lleguemos a agarrar (ver abajo) |
 | Territorio | `TERRITORY_WEIGHT = 110.0` | Fracción del tablero que alcanzamos antes que el rival |
 | Espacio | `SPACE_WEIGHT = 100.0` | Fracción de celdas que todavía alcanzamos |
 
@@ -194,6 +203,86 @@ partidas contra la copia congelada del bot anterior, acreditar la mitad de la
 espera bajó nuestros mordiscos de 6,2 por partida a 4,8 y subió nuestras
 muertes de 19 a 32 (62% a 52% de victorias); acreditarla entera, 4,4
 mordiscos y 42 muertes. El dígito que hay que correr es el de adelante.
+
+### El multiplicador
+
+Un `X` paga 50 y sube un escalón el multiplicador, que multiplica comida y
+nada más. Los 50 son la parte que no importa: lo que vale un escalón es **cada
+dígito que todavía queda por comer, cobrado una vez más**. Así se tasa:
+
+```
+escalón = moves_left / TURNS_PER_BITE * AVERAGE_BITE_POINTS
+```
+
+`TURNS_PER_BITE = 15.0` y `AVERAGE_BITE_POINTS = 430.0` salen del arena: a qué
+ritmo come el bot y cuánto paga la mordida promedio. Con 200 jugadas por
+delante eso da ~5700 puntos, más que cualquier otro término del tablero — y
+está bien que así sea, porque es verdad. Un pickup agarrado en la jugada 10
+casi duplica el resto de la partida; el mismo pickup en la 290 vale sus 50.
+La fórmula lo dice sola, porque `moves_left` la escala.
+
+El término tiene dos mitades y **las dos son necesarias**:
+
+- `_pickup_value` tasa el mejor `X` que alcancemos primero, descontado
+  `0.90 ** pasos`. Un `X` al que el rival llega antes es suyo y vale 0; hay
+  dos en el tablero, así que ceder uno no es ceder la regla.
+- `_held_multiplier` tasa los escalones que **ya tenemos**, menos los de él,
+  cada uno al mismo precio. Es el mismo número en todas las jugadas que no
+  agarran un pickup, así que no cambia ninguna decisión ordinaria.
+
+Esa segunda mitad es la que hace que la primera no sea una trampa, y es la
+tercera vez que este proyecto tropieza con la misma piedra: **un término que
+premia *acercarse* a un premio, sin nada que acredite el premio una vez
+tomado, hace que el bot se quede al lado cobrando la promesa para siempre.**
+Con sólo la mitad de acercamiento, quedarse al lado de un `X` valía 1838 y
+comerlo valía 50, y el bot dio vueltas alrededor de uno durante una partida
+entera sin tocarlo. Con las dos mitades, comerlo sube `_held_multiplier` en
+exactamente lo que la otra prometía, y como la promesa está descontada por
+distancia y la tenencia no, agarrarlo siempre gana.
+
+Se le restan los escalones del rival porque el multiplicador, a diferencia del
+ciclo de dígitos, **no es compartido**: un pickup que agarra él vale lo mismo
+para él que lo que valía para nosotros. (Ojo que esto *no* es lo mismo que
+netear su corrida de comida, que se probó y fue un desastre — ver abajo.)
+
+#### Lo que midió
+
+Control: **el mismo bot con `pickup_weight=0.0`** — código idéntico, misma
+profundidad, ciego nada más que a esta regla (ver
+[entrenamiento.md](entrenamiento.md)). Lados alternados.
+
+| Semilla | Partidas | Victorias | Margen | Comida | Muertes |
+| --- | --- | --- | --- | --- | --- |
+| 1000 | 40 | 90,0% | +15662 | 8,0 vs 10,6 | 1 / 0 |
+| 2000 | 60 | 91,7% | +16840 | 7,9 vs 10,1 | 1 / 3 |
+
+91,0% sobre las 100 partidas juntas. Lo que hay que mirar no es el porcentaje
+sino la columna de comida: **el bot come menos dígitos que el control y gana
+igual por 16 mil puntos.** Está cambiando mordidas por multiplicador a
+propósito, y el cambio paga de sobra. Es exactamente lo que la regla premia y
+es la razón por la que un bot que la ignore no tiene con qué competir, por
+bien que corra la carrera de dígitos.
+
+Contra `greedy`, 60 partidas: **100%**, 60W-0L, margen +29869 (antes de v4
+medía 89,5% y +1787).
+
+#### El peso, barrido
+
+40 partidas por punto, semilla 1000, contra el mismo control ciego:
+
+| `PICKUP_WEIGHT` | Victorias | Margen | Comida | Muertes |
+| --- | --- | --- | --- | --- |
+| 0,5 | 85,0% | +10288 | 9,2 vs 10,3 | 4 / 3 |
+| **1,0** | **90,0%** | **+15662** | 8,0 vs 10,6 | **1 / 0** |
+| 2,0 | 85,0% | +15439 | 6,9 vs 9,7 | 1 / 2 |
+
+A 40 partidas la diferencia de 85% a 90% es ruido y no se puede leer; el
+margen sí. Con 0,5 el bot subestima el pickup: come 1,2 dígitos más por
+partida y gana 5 mil puntos menos, que es el precio de no ir a buscarlo. Con
+2,0 lo sobreestima: resigna otros 1,1 dígitos y **no compra nada** — el margen
+es el mismo que a 1,0. La forma es una meseta que arranca en 1,0, así que 1,0
+se queda por ser el punto donde el término ya está pago y todavía no empieza a
+cobrar de más, no por ser el primero que se probó.
 
 ### Los dígitos ajenos son paredes
 
@@ -301,9 +390,15 @@ las del rival.
 
 #### Dónde está el bot hoy
 
+Las filas marcadas **pre-v4** se midieron antes del multiplicador y no son
+comparables con las de después: con la comida multiplicada, los márgenes de
+v4 están en otra escala. Se dejan porque siguen diciendo algo sobre muertes y
+sobre comida, que la regla nueva no tocó.
+
 | Rival | Victorias | Margen | Comida | Muertes |
 | --- | --- | --- | --- | --- |
-| `greedy`, 200 partidas | 89,5% | +1787 | 11,7 vs 9,2 | 6 / 17 |
+| `greedy`, 60 partidas, reglas v4 | 100% | +29869 | 9,0 vs 10,0 | 0 / 3 |
+| `greedy`, 200 partidas, pre-v4 | 89,5% | +1787 | 11,7 vs 9,2 | 6 / 17 |
 | Anterior, 200 partidas | 74,0% | +778 | 8,5 vs 7,0 | 11 / 3 |
 | Anterior, 400 partidas, semilla 2000 | 69,5% | +635 | 8,4 vs 7,2 | 25 / 6 |
 | `camper`, 60 partidas | 98,3% | +3037 | 7,0 vs 0,4 | 0 / 5 |
