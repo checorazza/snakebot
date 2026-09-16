@@ -30,6 +30,16 @@ challenge documentation, which doesn't spell the Snake variant out:
 * A snake's tail advances every move, and its length only ever goes up:
   it keeps the tail cell on the move that eats, and never shrinks. Length
   is therefore always 3 + whatever it has eaten.
+* Two `X` multiplier pickups sit on the board alongside the food, and a
+  taken one is replaced the same turn, so the count never moves. Taking
+  one pays a flat 50, does **not** grow the snake, and raises that
+  snake's score multiplier by one step for the rest of the match. The
+  multiplier is per side, permanent, and multiplies food points only --
+  a correct digit pays `digit * 100 * multiplier`, while the 50, the +1
+  a plain move pays and the 500-point fine are all flat. Both sides
+  start at x1 and the payload states them as `multiplier_1`/
+  `multiplier_2`, which is the only part of the position a bot cannot
+  read off the board.
 * Scoring: +1 for surviving a turn, or the digit's worth *instead* of
   that +1 on the turn that eats. (Read off the logged score deltas back
   when food was unnumbered: over one 150-turn match they were +1 on 116
@@ -53,7 +63,15 @@ from dataclasses import dataclass, field
 from bot.strategy import GreedyStrategy, LookaheadStrategy, Strategy, TrapDetectionStrategy
 from bot.tactics import TacticalStrategy
 from game.direction import Direction, step
-from game.sequence import FIRST_WANTED, after_eating, following, score_for
+from game.sequence import (
+    FIRST_MULTIPLIER,
+    FIRST_WANTED,
+    MULTIPLIER_POINTS,
+    after_eating,
+    after_pickup,
+    following,
+    score_for,
+)
 from game.state import TurnState
 from training.camper import CamperStrategy, make_dawdler, make_hoverer
 
@@ -64,6 +82,8 @@ MIN_SIDE = 12
 MAX_SIDE = 20
 
 FOOD_ON_BOARD = 5
+PICKUPS_ON_BOARD = 2
+PICKUP_MARKER = "X"
 
 
 def following_n(digit: int, times: int) -> int:
@@ -104,6 +124,10 @@ class SnakeGame:
     bodies: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
     scores: dict[str, int] = field(default_factory=lambda: {"A": 0, "B": 0})
     food: dict[tuple[int, int], int] = field(default_factory=dict)
+    pickups: set[tuple[int, int]] = field(default_factory=set)
+    multipliers: dict[str, int] = field(
+        default_factory=lambda: {"A": FIRST_MULTIPLIER, "B": FIRST_MULTIPLIER}
+    )
     wanted: int = FIRST_WANTED  # shared by both snakes
     remaining: int = TOTAL_MOVES
     dead: str | None = None
@@ -114,6 +138,8 @@ class SnakeGame:
         self.bodies = _starting_bodies(self.rows, self.cols)
         for offset in range(FOOD_ON_BOARD):
             self._place(following_n(FIRST_WANTED, offset))
+        for _ in range(PICKUPS_ON_BOARD):
+            self._place_pickup()
 
     @property
     def board_size(self) -> str:
@@ -130,11 +156,18 @@ class SnakeGame:
     def render(self) -> str:
         """The board exactly as `your_turn` sends it, borders included."""
         grid = [[" "] * self.cols for _ in range(self.rows)]
-        for (row, col), digit in self.food.items():
-            grid[row][col] = str(digit)
+        self._draw_prizes(grid)
         for side in SIDES:
             self._draw_snake(grid, side)
         return "\n".join("|" + "".join(row) + "|" for row in grid) + "\n"
+
+    def _draw_prizes(self, grid: list[list[str]]) -> None:
+        """The digits and the multiplier pickups, before the snakes go on
+        top of them -- a snake never shares a cell with either."""
+        for (row, col), digit in self.food.items():
+            grid[row][col] = str(digit)
+        for row, col in self.pickups:
+            grid[row][col] = PICKUP_MARKER
 
     def state_for(self, side: str) -> TurnState:
         return TurnState.from_event_data(
@@ -147,6 +180,8 @@ class SnakeGame:
                 "score_2": self.scores["B"],
                 "remaining_moves": self.remaining,
                 "board_size": self.board_size,
+                "multiplier_1": self.multipliers["A"],
+                "multiplier_2": self.multipliers["B"],
             }
         )
 
@@ -164,12 +199,21 @@ class SnakeGame:
         return not (0 <= row < self.rows and 0 <= col < self.cols) or head in self.occupied
 
     def _advance(self, side: str, body: list[tuple[int, int]], head: tuple[int, int]) -> None:
+        if head in self.pickups:
+            # Flat points, one more step of multiplier, and no growth: a
+            # pickup is not food. A replacement turns up the same turn.
+            self.bodies[side] = [head] + body[:-1]
+            self.scores[side] += MULTIPLIER_POINTS
+            self.multipliers[side] = after_pickup(self.multipliers[side])
+            self.pickups.discard(head)
+            self._place_pickup()
+            return
         eaten = self.food.get(head)
         self.bodies[side] = [head] + (body[:-1] if eaten is None else body)
         if eaten is None:
             self.scores[side] += TURN_POINTS
             return
-        self.scores[side] += score_for(eaten, self.wanted)
+        self.scores[side] += score_for(eaten, self.wanted, self.multipliers[side])
         del self.food[head]
         if eaten == self.wanted:
             # the run slides on for both of us, and the digit five places
@@ -191,8 +235,14 @@ class SnakeGame:
         if free:
             self.food[self.rng.choice(free)] = digit
 
+    def _place_pickup(self) -> None:
+        """Drop a multiplier pickup on a free cell."""
+        free = self._free_cells()
+        if free:
+            self.pickups.add(self.rng.choice(free))
+
     def _free_cells(self) -> list[tuple[int, int]]:
-        taken = self.occupied | set(self.food)
+        taken = self.occupied | set(self.food) | self.pickups
         return [
             (r, c)
             for r in range(self.rows)

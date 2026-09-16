@@ -332,6 +332,77 @@ class GameResultTest(unittest.TestCase):
             result.winner = "B"
 
 
+class MultiplierTest(unittest.TestCase):
+    """The pickups, as the server plays them."""
+
+    def test_the_board_starts_with_two_pickups(self):
+        from training.arena import PICKUPS_ON_BOARD
+
+        self.assertEqual(len(_game().pickups), PICKUPS_ON_BOARD)
+
+    def test_both_sides_start_at_one(self):
+        self.assertEqual(_game().multipliers, {"A": 1, "B": 1})
+
+    def test_a_pickup_never_shares_a_cell_with_food_or_a_snake(self):
+        game = _game()
+
+        self.assertFalse(game.pickups & set(game.food))
+        self.assertFalse(game.pickups & game.occupied)
+
+    def test_taking_one_pays_fifty_steps_the_multiplier_and_is_replaced(self):
+        from training.arena import MULTIPLIER_POINTS, PICKUPS_ON_BOARD
+
+        game = _game()
+        cell = next(iter(game.pickups))
+        direction = _towards(game, cell)
+
+        game.apply("A", direction)
+
+        self.assertEqual(game.scores["A"], MULTIPLIER_POINTS)
+        self.assertEqual(game.multipliers["A"], 2)
+        self.assertEqual(len(game.pickups), PICKUPS_ON_BOARD)
+        self.assertNotIn(cell, game.pickups)
+
+    def test_taking_one_does_not_grow_the_snake(self):
+        game = _game()
+        direction = _towards(game, next(iter(game.pickups)))  # this lays the body out
+        before = game.length("A")
+
+        game.apply("A", direction)
+
+        self.assertEqual(game.length("A"), before)
+
+    def test_a_digit_pays_its_face_value_times_that_snakes_multiplier(self):
+        game = _game()
+        game.multipliers["A"] = 3
+        digit = game.wanted
+        cell = next(c for c, value in game.food.items() if value == digit)
+
+        game.apply("A", _towards(game, cell))
+
+        self.assertEqual(game.scores["A"], digit * 100 * 3)
+
+    def test_the_multiplier_is_per_side(self):
+        game = _game()
+        game.apply("A", _towards(game, next(iter(game.pickups))))
+
+        self.assertEqual(game.multipliers["B"], 1)
+
+    def test_the_payload_states_both_multipliers(self):
+        game = _game()
+        game.multipliers["A"], game.multipliers["B"] = 3, 5
+
+        state = game.state_for("B")
+
+        self.assertEqual((state.multiplier, state.their_multiplier), (5, 3))
+
+    def test_the_board_draws_pickups_as_X(self):
+        game = _game()
+        row, col = next(iter(game.pickups))
+
+        self.assertEqual(game.render().splitlines()[row][col + 1], "X")
+
+
 class CamperTest(unittest.TestCase):
     """The logged opponent's habit, kept as an arena strategy -- see
     training/camper.py."""
