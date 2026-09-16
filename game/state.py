@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from game.board import Board, parse_size
-from game.sequence import wanted_from
+from game.sequence import FIRST_MULTIPLIER, wanted_from
 
 
 @dataclass
@@ -16,6 +16,12 @@ class TurnState:
     score_1: int
     score_2: int
     remaining_moves: int = 0
+    # Each side's score multiplier, as the payload states them. They start
+    # at 1, climb a step per pickup taken, and never fall. The board does
+    # not show them -- this is the only part of the position that has to be
+    # read from the payload rather than seen.
+    multiplier_1: int = FIRST_MULTIPLIER
+    multiplier_2: int = FIRST_MULTIPLIER
     # How many turns the opponent is expected to keep stalling before the
     # edible digit -- the one fact about a game that has to be carried
     # between turns (`game.hesitation`). The payload doesn't say it;
@@ -27,6 +33,18 @@ class TurnState:
         """The digit that may be eaten -- the start of the run of five the
         board holds. Shared with the opponent: one cycle, not two."""
         return wanted_from(self.board)
+
+    @property
+    def multiplier(self) -> int:
+        """Our own multiplier: every digit we eat pays this many times its
+        face value."""
+        return self.multiplier_1 if self.side == "A" else self.multiplier_2
+
+    @property
+    def their_multiplier(self) -> int:
+        """Theirs. Worth knowing for the same reason their cycle is: a
+        pickup they take makes every digit they win worth more."""
+        return self.multiplier_2 if self.side == "A" else self.multiplier_1
 
     @property
     def moves_left(self) -> int | None:
@@ -45,7 +63,16 @@ class TurnState:
             score_1=data.get("score_1", 0),
             score_2=data.get("score_2", 0),
             remaining_moves=data.get("remaining_moves", 0),
+            multiplier_1=_multiplier(data, "multiplier_1"),
+            multiplier_2=_multiplier(data, "multiplier_2"),
         )
+
+
+def _multiplier(data: dict, key: str) -> int:
+    """One side's multiplier, defaulting to 1 for the payloads that predate
+    the rule -- every logged match so far -- so replaying them still works."""
+    value = data.get(key, FIRST_MULTIPLIER)
+    return value if isinstance(value, int) and value >= 1 else FIRST_MULTIPLIER
 
 
 def board_from_event_data(data: dict) -> Board:

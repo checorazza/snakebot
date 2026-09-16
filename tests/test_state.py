@@ -42,5 +42,34 @@ class MovesLeftTest(unittest.TestCase):
         self.assertIsNone(self._state(0).moves_left)
 
 
+class MultiplierTest(unittest.TestCase):
+    """The multipliers are the one part of the position the board doesn't
+    show, so they come from the payload."""
+
+    def _state(self, side: str, **extra) -> TurnState:
+        data = {
+            "game_id": "g", "turn_token": "t", "board": "|A  B|", "side": side,
+            "score_1": 0, "score_2": 0, "remaining_moves": 300, **extra,
+        }
+        return TurnState.from_event_data(data)
+
+    def test_each_side_reads_its_own(self):
+        first = self._state("A", multiplier_1=4, multiplier_2=2)
+        second = self._state("B", multiplier_1=4, multiplier_2=2)
+
+        self.assertEqual((first.multiplier, first.their_multiplier), (4, 2))
+        self.assertEqual((second.multiplier, second.their_multiplier), (2, 4))
+
+    def test_a_payload_from_before_the_rule_reads_as_one(self):
+        state = self._state("A")
+
+        self.assertEqual((state.multiplier, state.their_multiplier), (1, 1))
+
+    def test_nonsense_reads_as_one_rather_than_taking_the_bot_down(self):
+        state = self._state("A", multiplier_1=None, multiplier_2=0)
+
+        self.assertEqual((state.multiplier, state.their_multiplier), (1, 1))
+
+
 if __name__ == "__main__":
     unittest.main()
