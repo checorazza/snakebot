@@ -19,15 +19,28 @@ OUTCOME_WIDTH = 7
 def format_status(event: str, data: dict) -> str:
     player_1 = data.get("player_1", "?")
     player_2 = data.get("player_2", "?")
-    score_1 = data.get("score_1", 0)
-    score_2 = data.get("score_2", 0)
+    first = f"{player_1}: {data.get('score_1', 0)}{_multiplier(data, 'multiplier_1')}"
+    second = f"{player_2}: {data.get('score_2', 0)}{_multiplier(data, 'multiplier_2')}"
 
     if event == Event.GAME_OVER:
         winner = data.get("winner", "?")
-        return f"GAME OVER - winner: {winner}  |  {player_1}: {score_1}   {player_2}: {score_2}"
+        return f"GAME OVER - winner: {winner}  |  {first}   {second}"
 
     remaining = data.get("remaining_moves", "?")
-    return f"{player_1}: {score_1}   {player_2}: {score_2}   (moves left: {remaining})"
+    return f"{first}   {second}   (moves left: {remaining})"
+
+
+def _multiplier(data: dict, key: str) -> str:
+    """` (x3)` once a side has taken a pickup, and nothing at all while it
+    is still on x1.
+
+    Worth showing because it is the only part of the position that isn't
+    on the board: two equal scores mean something quite different when one
+    side is on x4. Shown only above x1 so the ordinary line stays the
+    width it was, and so a pre-v4 log replays looking exactly as before.
+    """
+    value = data.get(key, 1)
+    return f" (x{value})" if isinstance(value, int) and value > 1 else ""
 
 
 def format_game_progress(data: dict, our_usernames: frozenset[str] = frozenset()) -> str:

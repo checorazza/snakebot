@@ -1,5 +1,6 @@
 import unittest
 
+from client.protocol import Event
 from gui.status import format_game_progress, format_game_result, format_status
 
 OURS = frozenset({"mibotdos", "mibot"})
@@ -122,6 +123,45 @@ class FormatGameProgressTest(unittest.TestCase):
 
     def test_missing_fields_fall_back_instead_of_raising(self):
         self.assertEqual(format_game_progress({}), "         ?: 0   ?: 0   (moves left: ?)")
+
+
+class MultiplierTest(unittest.TestCase):
+    """The multiplier is the one thing the board doesn't show, so the
+    status line has to -- see gui/status.py."""
+
+    def _data(self, **extra) -> dict:
+        return {
+            "player_1": "Vibora", "score_1": 3, "player_2": "mibotdos",
+            "score_2": 5, "remaining_moves": 295, **extra,
+        }
+
+    def test_a_side_above_one_carries_its_multiplier(self):
+        line = format_status(Event.YOUR_TURN, self._data(multiplier_1=2, multiplier_2=4))
+
+        self.assertIn("Vibora: 3 (x2)", line)
+        self.assertIn("mibotdos: 5 (x4)", line)
+
+    def test_a_side_still_on_one_says_nothing(self):
+        line = format_status(Event.YOUR_TURN, self._data(multiplier_1=1, multiplier_2=3))
+
+        self.assertIn("Vibora: 3   ", line)
+        self.assertIn("mibotdos: 5 (x3)", line)
+
+    def test_a_pre_v4_payload_reads_exactly_as_it_used_to(self):
+        self.assertEqual(
+            format_status(Event.YOUR_TURN, self._data()),
+            "Vibora: 3   mibotdos: 5   (moves left: 295)",
+        )
+
+    def test_game_over_carries_them_too(self):
+        line = format_status(Event.GAME_OVER, self._data(winner="Vibora", multiplier_1=6))
+
+        self.assertIn("Vibora: 3 (x6)", line)
+
+    def test_nonsense_is_not_printed(self):
+        line = format_status(Event.YOUR_TURN, self._data(multiplier_1=None, multiplier_2=0))
+
+        self.assertEqual(line, "Vibora: 3   mibotdos: 5   (moves left: 295)")
 
 
 if __name__ == "__main__":
