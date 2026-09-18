@@ -85,6 +85,20 @@ Cell = tuple[int, int]
 # survivor 1000 (see `training.arena`), so a death swings 1500. What a
 # bite is worth is `game.sequence`'s business now, not a constant here:
 # it runs from +900 for a wanted 9 down to -500 for anything unwanted.
+#
+# The swing is not the whole cost of dying, and under v4 it stopped being
+# most of it. A death also forfeits every bite left in the match, and
+# those are multiplied: at x1 a bite was 100 and the 1500 swing was
+# fifteen of them, but at x10 a bite is 4550 and the swing is a third of
+# one. Priced at the swing alone the bot will trade its life for a single
+# digit and be right about the arithmetic, which is how it came to die
+# twenty-odd times per 100 games against an opponent that dies five --
+# while the board still showed it 230 free cells on the move before.
+#
+# `_death_score` therefore charges the swing plus the rest of the match,
+# the same quantity `_remaining_food` prices a step of multiplier with.
+# `DEATH_SCORE` stays the floor it always was, for the places that have
+# no position to hand.
 DEATH_SCORE = -1500.0
 KILL_SCORE = 1500.0
 
@@ -145,17 +159,39 @@ CORRIDOR_WEIGHT = 40.0
 # The arithmetic is simple because the multiplier is linear. Going from x2
 # to x3 adds one more copy of every future bite's face value, exactly as
 # going from x1 to x2 does, so the gain does not depend on how high the
-# multiplier already is -- only on how much game is left. A bite is worth
-# about 430 points of face value (the logged average digit is 4.3) and
-# falls about every 15 moves, so early in a match a pickup is worth
-# thousands and near the end it is worth its 50.
+# multiplier already is -- only on how much game is left.
 #
-# `PICKUP_WEIGHT` scales that estimate. At 1.0 the bot is told the honest
-# figure, which is large enough to outweigh every other term on the board
-# -- deliberately, since it is: a pickup taken on move 10 roughly doubles
-# the rest of the match. Certain death still short-circuits ahead of it
+# Both rates are measured off the 14 logged v4 matches: 99 bites in 2163
+# of our own moves is one every 21.8, and the digits actually eaten
+# average 4.55, not the 4.3 of a uniform 1..9. They started at 15.0 and
+# 430.0, fitted on pre-v4 arena play -- before a third of the bot's moves
+# went on pickups, which is exactly what stretched the gap between bites.
+#
+# `PICKUP_WEIGHT` scales the estimate. 1.374 is the value that has always
+# shipped, re-expressed for the corrected rates above -- only the product
+# of the three matters, and 1.374/21.8*455 is 1.0/15.0*430 to four
+# figures. Certain death still short-circuits ahead of the term
 # (`_evaluate` returns before the terms are summed), so the weight only
 # trades a pickup against risk, never against a known loss.
+#
+# Raising it was tried and rejected. Against `hungry` -- a copy of this
+# bot differing only in this number -- 2.75 measured 52/56/55% over three
+# seeds of 100 games against 51/55/55% for 1.374, a dead heat on win rate
+# with a worse margin (+410 against +1125), and it cost ten points
+# against `farmer` (83.3% against 93.3%). A single earlier run at 60.0%
+# was an outlier; two more seeds did not reproduce it.
+#
+# What the higher weight did do is trade deaths for bites: 21/18 deaths
+# instead of 23/7, and 5.1 bites a game instead of 6.6. The two cancel.
+# That the bot dies three times as often as this opponent at the shipped
+# weight is real and unexplained -- against `blind` it dies once or twice
+# in 100 games, against `hungry` twenty-odd -- and it is the open lead,
+# but paying for it in bites is not the way to collect it.
+#
+# One methodological note, because it cost a wrong answer: sweeping this
+# against an opponent that does not contest pickups says nothing at all.
+# Against `blind`, 1.0 and 2.0 measure identical, because we get the
+# pickups either way. See docs/entrenamiento.md.
 #
 # The trap this module has fallen into twice, and did again here: a term
 # for *approaching* a prize, with nothing crediting the prize once it is
@@ -166,9 +202,9 @@ CORRIDOR_WEIGHT = 40.0
 # (`_held_multiplier`): taking a pickup raises that term by exactly what
 # the approach term was promising, and since the approach is discounted
 # by distance while the holding is not, taking always beats waiting.
-TURNS_PER_BITE = 15.0
-AVERAGE_BITE_POINTS = 430.0
-PICKUP_WEIGHT = 1.0
+TURNS_PER_BITE = 21.8
+AVERAGE_BITE_POINTS = 455.0
+PICKUP_WEIGHT = 1.374
 
 # How long a turn may take, in seconds, and what a further round costs as
 # a multiple of the one before it.
@@ -413,7 +449,7 @@ class Search:
         rather than as the position we were standing in.
         """
         values = [gained + self._deeper(nxt, rounds) for gained, nxt in self._follow_ups(position)]
-        return max(values) if values else DEATH_SCORE
+        return max(values) if values else _death_score(position)
 
     def _deeper(self, position: Position, rounds: int) -> float:
         """Judge the position, or spend another round looking at it: their
@@ -450,7 +486,7 @@ class Search:
         """
         exits = _exits(position)
         if exits.doomed:
-            return DEATH_SCORE
+            return _death_score(position)
         held = _reach(position, fenced=True, contested=True)
         if _room(held, position.fines) < len(position.mine):
             return self._fenced(position)
@@ -464,7 +500,7 @@ class Search:
         is the death `_doomed` says it is."""
         held = _reach(position, fenced=False, contested=True)
         if len(held) < len(position.mine):
-            return _doomed(len(held), len(position.mine))
+            return _doomed(position, len(held), len(position.mine))
         return WRONG_DIGIT + self._terms(position, _reach(position, fenced=False), fenced=False)
 
     def _terms(self, position: Position, reach: dict[Cell, int], fenced: bool) -> float:
@@ -599,12 +635,24 @@ def _dies(board: Board, head: Cell, blocked: frozenset[Cell]) -> bool:
     return not board.in_bounds(*head) or head in blocked
 
 
-def _doomed(space: int, length: int) -> float:
+def _death_score(position: Position) -> float:
+    """What dying here actually costs: the 1500-point swing, plus every
+    bite we had left to take, at our own multiplier.
+
+    The second half is the one that matters under v4 and the one the flat
+    constant was missing -- see the note on `DEATH_SCORE`. It shrinks to
+    nothing as the game runs out, which is right: a death on the last
+    move really does cost only the swing.
+    """
+    return DEATH_SCORE - _remaining_food(position, 0) * position.multiplier
+
+
+def _doomed(position: Position, space: int, length: int) -> float:
     """A pocket with fewer free cells than our body has cells is one we
     cannot fit back out of, however we coil: score it as the death it is,
     scaled by how close to fitting it was so that a nearly-big-enough
     pocket still beats walking straight into a wall."""
-    return DEATH_SCORE * (1 - space / length)
+    return _death_score(position) * (1 - space / length)
 
 
 def _food_value(
@@ -683,26 +731,47 @@ def _pickup_value(
     theirs: dict[Cell, int] | None,
     decay: float,
 ) -> float:
-    """The best pickup we would reach first, discounted by how far off it
-    is. A pickup the opponent is nearer to is theirs, and there are two on
-    the board, so conceding one is not conceding the rule -- and taking
-    one *is* the denial, since a step we take is a step they never get.
+    """The best pickup still going to be there when we arrive, discounted
+    by how far off it is.
+
+    The opponent gets **one** of them, not all of them. That is the whole
+    subtlety, and getting it wrong cost three logged matches: the first
+    version scored every pickup the opponent was nearer to at zero, so
+    whenever they stood nearer to both -- 31% of all logged turns -- the
+    term was flat zero and nothing on the board pulled the bot toward a
+    pickup at all. It spent those turns on territory instead, drifted
+    further from the next pickup, and arrived second again. Against the
+    one opponent that farms pickups, that compounded into 8 pickups to
+    their 13 on equal bites, and three straight losses on multiplier.
+
+    So exactly one cell is written off: the one they reach first *and*
+    soonest. The other is still worth walking to, because the move that
+    takes theirs is the move that leaves ours alone.
     """
     ours = [(cell, reach[cell]) for cell in position.pickups if cell in reach]
-    if not ours:
-        return 0.0
-    return max(_one_pickup(position, cell, steps, theirs, decay) for cell, steps in ours)
+    claimed = _claimed_by_them(ours, theirs)
+    return max(
+        (_one_pickup(position, steps, decay) for cell, steps in ours if cell != claimed),
+        default=0.0,
+    )
 
 
-def _one_pickup(
-    position: Position,
-    cell: Cell,
-    steps: int,
-    theirs: dict[Cell, int] | None,
-    decay: float,
-) -> float:
-    if theirs is not None and theirs.get(cell, _UNREACHABLE) < steps:
-        return 0.0
+def _claimed_by_them(ours: list[tuple[Cell, int]], theirs: dict[Cell, int] | None) -> Cell | None:
+    """The single pickup we should write off: of the ones the opponent
+    beats us to, the one they get to soonest. None if we are first to
+    every one of them, and never more than one whatever the board looks
+    like -- a snake can only be in one place."""
+    if theirs is None:
+        return None
+    losing = [
+        (theirs.get(cell, _UNREACHABLE), cell)
+        for cell, steps in ours
+        if theirs.get(cell, _UNREACHABLE) < steps
+    ]
+    return min(losing)[1] if losing else None
+
+
+def _one_pickup(position: Position, steps: int, decay: float) -> float:
     return (MULTIPLIER_POINTS + _remaining_food(position, steps)) * decay ** steps
 
 

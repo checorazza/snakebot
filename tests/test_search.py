@@ -9,9 +9,11 @@ from game.search import (
     KILL_SCORE,
     Position,
     Search,
+    _death_score,
     _doomed,
     _exits,
     _held_multiplier,
+    _one_pickup,
     _pickup_value,
     _reach,
     _food_value,
@@ -67,13 +69,56 @@ class SteppedTest(unittest.TestCase):
         self.assertFalse(body.ordered)
 
 
+def _endgame() -> Position:
+    """A position with the game already over, so `_death_score` is the
+    bare swing and the old expectations still read clearly."""
+    return Position.from_context(_context([_row("aaA"), _row(""), _row("Bbb")])).replacing(
+        moves_left=0
+    )
+
+
 class DoomedTest(unittest.TestCase):
     def test_a_pocket_with_no_room_at_all_scores_as_death(self):
-        self.assertEqual(_doomed(0, 5), DEATH_SCORE)
+        self.assertEqual(_doomed(_endgame(), 0, 5), DEATH_SCORE)
 
     def test_a_nearly_big_enough_pocket_beats_a_wall(self):
-        self.assertGreater(_doomed(4, 5), _doomed(1, 5))
-        self.assertGreater(_doomed(1, 5), DEATH_SCORE)
+        position = _endgame()
+
+        self.assertGreater(_doomed(position, 4, 5), _doomed(position, 1, 5))
+        self.assertGreater(_doomed(position, 1, 5), DEATH_SCORE)
+
+
+class DeathScoreTest(unittest.TestCase):
+    """Dying costs the 1500-point swing *and* every bite left in the
+    match, which the flat constant was missing -- see game/search.py."""
+
+    def _position(self, **over) -> Position:
+        base = Position.from_context(_context([_row("aaA"), _row(""), _row("Bbb")]))
+        return base.replacing(**over)
+
+    def test_on_the_last_move_it_is_only_the_swing(self):
+        self.assertEqual(_death_score(self._position(moves_left=0)), DEATH_SCORE)
+
+    def test_with_the_match_ahead_it_costs_far_more_than_the_swing(self):
+        self.assertLess(_death_score(self._position(moves_left=150)), DEATH_SCORE)
+
+    def test_the_later_it_is_the_less_dying_costs(self):
+        early = _death_score(self._position(moves_left=150))
+        late = _death_score(self._position(moves_left=20))
+
+        self.assertLess(early, late)
+        self.assertLess(late, DEATH_SCORE)
+
+    def test_a_high_multiplier_makes_dying_worse(self):
+        # The whole point: at x10 the forfeited bites are ten times the
+        # size, so the same board is ten times more dangerous.
+        plain = _death_score(self._position(moves_left=150, multiplier=1))
+        rich = _death_score(self._position(moves_left=150, multiplier=10))
+
+        self.assertLess(rich, plain)
+
+    def test_an_unknown_horizon_falls_back_to_the_swing(self):
+        self.assertEqual(_death_score(self._position(moves_left=None)), DEATH_SCORE)
 
 
 class PositionTest(unittest.TestCase):
@@ -658,6 +703,46 @@ class MultiplierTest(unittest.TestCase):
         worth = _pickup_value(position, reach, _their_reach(position, True), 0.9)
 
         self.assertEqual(worth, 0.0)
+
+    def test_only_one_pickup_is_ever_conceded_however_near_they_are(self):
+        # The bug three logged matches were lost to. Both pickups sit on
+        # the opponent's side of the board, so the old valuation wrote off
+        # both and left the bot with no reason to walk toward either. They
+        # can only take one.
+        rows = [_row(""), _row(" A    X XB"), _row("")]
+        position = Position.from_context(self._context(rows))
+        reach = _reach(position, fenced=True)
+        theirs = _their_reach(position, True)
+
+        self.assertTrue(
+            all(theirs[cell] < reach[cell] for cell in position.pickups),
+            "fixture must have the opponent nearer to both",
+        )
+        self.assertGreater(_pickup_value(position, reach, theirs, 0.9), 0.0)
+
+    def test_the_conceded_one_is_the_one_they_reach_soonest(self):
+        rows = [_row(""), _row(" A    X XB"), _row("")]
+        position = Position.from_context(self._context(rows))
+        reach = _reach(position, fenced=True)
+        theirs = _their_reach(position, True)
+        nearest_to_them = min(position.pickups, key=lambda c: theirs[c])
+        far = next(c for c in position.pickups if c != nearest_to_them)
+
+        worth = _pickup_value(position, reach, theirs, 0.9)
+
+        # What is left is the one further from them, priced at our own
+        # distance to it -- not the one they are about to swallow.
+        self.assertAlmostEqual(worth, _one_pickup(position, reach[far], 0.9))
+
+    def test_with_one_pickup_that_they_win_there_is_nothing_left(self):
+        rows = [_row(""), _row(" A     X B"), _row("")]
+        position = Position.from_context(self._context(rows))
+
+        self.assertEqual(len(position.pickups), 1)
+        self.assertEqual(
+            _pickup_value(position, _reach(position, True), _their_reach(position, True), 0.9),
+            0.0,
+        )
 
     def test_their_pickup_is_charged_against_us(self):
         rows = [_row(""), _row(" A     XB "), _row("")]
