@@ -326,7 +326,7 @@ class MainTest(unittest.TestCase):
 
 class GameResultTest(unittest.TestCase):
     def test_is_immutable_so_a_finished_game_cannot_be_edited(self):
-        result = GameResult(winner="A", scores={}, food={}, dead=None)
+        result = GameResult(winner="A", scores={}, food={}, pickups={}, dead=None)
 
         with self.assertRaises(Exception):
             result.winner = "B"

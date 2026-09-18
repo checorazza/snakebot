@@ -73,7 +73,7 @@ from game.sequence import (
     score_for,
 )
 from game.state import TurnState
-from training.camper import CamperStrategy, make_dawdler, make_hoverer
+from training.camper import CamperStrategy, make_dawdler, make_farmer, make_hoverer
 
 # Each dimension is drawn independently per match, so games are played on
 # tall boards, wide boards and square ones in the proportions the real
@@ -110,6 +110,7 @@ STRATEGIES = {
     "camper": CamperStrategy,  # the logged opponent's habits, see training/camper.py
     "dawdler": make_dawdler,
     "hoverer": make_hoverer,
+    "farmer": make_farmer,  # the v4 opponent that wins on multiplier
 }
 
 
@@ -264,6 +265,7 @@ class GameResult:
     winner: str  # "A", "B" or "tie"
     scores: dict[str, int]
     food: dict[str, int]
+    pickups: dict[str, int]  # `X` taken, which is the multiplier less one
     dead: str | None
 
 
@@ -281,8 +283,12 @@ def play(strategies: dict[str, Strategy], seed: int) -> GameResult:
 
 def _result(game: SnakeGame) -> GameResult:
     scores = _final_scores(game)
+    # A pickup doesn't grow the snake, so length still counts bites alone.
     food = {side: game.length(side) - 3 for side in SIDES}
-    return GameResult(winner=_winner(scores), scores=scores, food=food, dead=game.dead)
+    pickups = {side: game.multipliers[side] - FIRST_MULTIPLIER for side in SIDES}
+    return GameResult(
+        winner=_winner(scores), scores=scores, food=food, pickups=pickups, dead=game.dead
+    )
 
 
 def _final_scores(game: SnakeGame) -> dict[str, int]:
@@ -311,6 +317,8 @@ class MatchResult:
     opponent_deaths: int = 0
     food: int = 0
     opponent_food: int = 0
+    pickups: int = 0
+    opponent_pickups: int = 0
     score: int = 0
     opponent_score: int = 0
 
@@ -330,6 +338,7 @@ class MatchResult:
             f"{self.win_rate:6.1%}  {self.wins}W-{self.losses}L-{self.ties}T  "
             f"margin {self.margin:+7.0f}  "
             f"food {self.food / self.games:.1f} vs {self.opponent_food / self.games:.1f}  "
+            f"X {self.pickups / self.games:.1f} vs {self.opponent_pickups / self.games:.1f}  "
             f"deaths {self.deaths}/{self.opponent_deaths}"
         )
 
@@ -357,6 +366,8 @@ def _record(result: MatchResult, game: GameResult, our_side: str) -> None:
     result.opponent_deaths += game.dead == their_side
     result.food += game.food[our_side]
     result.opponent_food += game.food[their_side]
+    result.pickups += game.pickups[our_side]
+    result.opponent_pickups += game.pickups[their_side]
     result.score += game.scores[our_side]
     result.opponent_score += game.scores[their_side]
 

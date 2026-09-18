@@ -30,6 +30,12 @@ DEFAULT_DISTANCE = 2
 DAWDLER_PATIENCE = 8
 HOVERER_DISTANCE = 8
 
+# How much heavier a step toward a pickup counts than a step toward the
+# edible digit, for `FarmerStrategy`. Fitted to the logged opponent's
+# pickup and bite rates, not chosen.
+FARMER_BIAS = 2.0
+FAR = 999.0
+
 
 class CamperStrategy(Strategy):
     """Heads for the edible digit, then holds `distance` steps from it.
@@ -90,3 +96,65 @@ def _declining(context: SafetyContext, prizes: set) -> list[Direction]:
         if declining:
             return declining
     return context.safe_moves
+
+
+class FarmerStrategy(Strategy):
+    """Chases the `X` pickups, and eats digits on the way.
+
+    Modelled on the one logged opponent the bot could not beat under the
+    v4 rules: across three matches it took 13, 13 and 7 pickups to our 8,
+    8 and 3 while biting no more digits than we did, and won all three on
+    the multiplier alone. Its moves closed on a pickup or a digit 87% of
+    the time, against 80% for us.
+
+    The policy is the simplest thing with that profile: walk down the sum
+    of the distance to the nearest pickup and the distance to the edible
+    digit, with the pickup weighted `bias` times heavier, and swallow
+    whichever of the two the step happens to land on. It is not a clever
+    bot -- it has no search and no idea the opponent exists -- which is
+    the point: if it out-multiplies us, that is our bug and not its
+    brilliance.
+    """
+
+    def __init__(self, bias: float = FARMER_BIAS):
+        self._bias = bias
+
+    def choose_direction(self, state: TurnState) -> Direction:
+        context = SafetyContext.for_turn(state)
+        if context is None or not context.safe_moves:
+            return random.choice(list(Direction))
+        pickups = set(context.board.multiplier_positions())
+        digits = set(edible(context.board, state.wanted))
+        taking = _taking(context, pickups, digits)
+        if taking:
+            return taking
+        pool = context.uncontested_moves or context.safe_moves
+        return min(pool, key=lambda d: self._cost(context, d, pickups, digits))
+
+    def _cost(self, context: SafetyContext, direction: Direction, pickups: set, digits: set) -> tuple:
+        head = step(context.me.head, direction)
+        distances = context.board.distances_from(head, context.blocked)
+        return (
+            self._bias * _nearest(distances, pickups) + _nearest(distances, digits),
+            -context.space_after(direction),
+        )
+
+
+def _taking(context: SafetyContext, pickups: set, digits: set) -> Direction | None:
+    """A safe step that lands on a prize, pickups first, or None."""
+    for prizes in (pickups, digits):
+        for direction in context.safe_moves:
+            if step(context.me.head, direction) in prizes:
+                return direction
+    return None
+
+
+def _nearest(distances: dict, cells: set) -> float:
+    """Steps to the closest of `cells`, or a big number if none is
+    reachable -- big rather than infinite so the two terms still add."""
+    return min((distances.get(cell, FAR) for cell in cells), default=FAR)
+
+
+def make_farmer() -> FarmerStrategy:
+    """The opponent that wins on multiplier."""
+    return FarmerStrategy()
