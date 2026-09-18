@@ -146,9 +146,67 @@ Y dos correcciones que no son términos sino lecturas del tablero:
   tablero con el flood fill simple, y como la muerte que es con ésta.
 
 Un bolsillo con menos celdas libres que celdas tiene nuestro cuerpo se puntúa
-como la muerte que es (`DEATH_SCORE = -1500`), escalado por qué tan cerca
-estuvo de alcanzar, para que un bolsillo casi suficiente igual sea mejor que
-chocar contra una pared.
+como la muerte que es, escalado por qué tan cerca estuvo de alcanzar, para que
+un bolsillo casi suficiente igual sea mejor que chocar contra una pared.
+
+### Lo que cuesta morir, y por qué no son 1500
+
+`DEATH_SCORE = -1500` es lo que se mueve el marcador: 500 de multa y 1000 al
+que sobrevive. Eso era **casi todo** el costo cuando una comida valía 100 —una
+muerte eran quince comidas— y dejó de serlo con v4: a x10 una mordida paga
+4550 y los 1500 son un tercio de una. Tasada así, la búsqueda cambia la vida
+del bot por un dígito y **tiene razón en la cuenta**, porque nadie le está
+cobrando la parte que importa: morir además entrega todas las mordidas que
+faltaban.
+
+Se ve en los replays. Las tres muertes que se miraron tienen la misma forma:
+229, 230, 230, 229 celdas libres... y 1. El espacio no da ningún gradiente
+hasta que ya es tarde, así que lo único que podía frenar al bot era que morir
+costara lo que cuesta.
+
+`_death_score` cobra el swing **más el resto de la partida**, con la misma
+cuenta con la que `_remaining_food` tasa un escalón de multiplicador, y por
+nuestro propio multiplicador. Se achica sola a medida que se acaba el juego,
+que es lo correcto: morir en la última jugada sí cuesta nada más que 1500.
+
+Medido contra `hungry`, 100 partidas por semilla, tres semillas, cambiando
+sólo esto:
+
+| | Victorias | Margen | **Muertes (nuestras/suyas)** | Comida |
+| --- | --- | --- | --- | --- |
+| `-1500` plano | 50 / 54 / 47% | -576 / +188 / -189 | **16/12, 25/8, 17/10** | 6,3 |
+| Con el resto de la partida | 54 / 53 / 49% | +316 / +561 / -1538 | **4/1, 1/4, 7/5** | 7,2 |
+
+**Nuestras muertes pasan de 58 a 12 sobre 300 partidas**, en las tres semillas,
+y encima el bot come *más* (7,2 contra 6,3): no se volvió miedoso, dejó de
+regalarse.
+
+Contra los demás rivales, con control propio y dos semillas, pasa lo mismo y
+con la misma limitación:
+
+| Rival | Victorias | Margen | Muertes |
+| --- | --- | --- | --- |
+| `farmer` s700, plano | 93,3% | +16451 | 8 / 3 |
+| `farmer` s700, nuevo | 93,3% | **+19889** | **3 / 3** |
+| `blind` s1500, plano | 92,0% | +15412 | 3 / 7 |
+| `blind` s1500, nuevo | 92,0% | +15850 | **0 / 2** |
+
+Hay que decirlo con todas las letras: **el porcentaje de victorias no se
+mueve.** Ni contra `hungry` (52,0% contra 50,3%, adentro del ruido), ni contra
+`farmer`, ni contra `blind`, donde da idéntico. Lo que mejora —y mejora en las
+seis comparaciones, sin una sola excepción— son las muertes, las mordidas y el
+margen. El cambio se cobra en partidas que ya ganábamos, no dando vuelta las
+que perdíamos.
+
+Se queda igual, por dos razones: el `-1500` plano es **incorrecto** bajo v4 y
+no un parámetro a gusto; y morir menos es condición para cualquier cosa que
+venga después. Pero no es todavía el cambio que gana partidas.
+
+Es la tercera vez que este archivo tropieza con la misma piedra: **un término
+que tasa el evento inmediato e ignora el futuro que destruye**. Primero fue
+acercarse a un pickup sin acreditar tenerlo, después ceder los dos pickups
+cuando el rival sólo puede llevarse uno, y ahora cobrar la muerte al precio
+del marcador y no al de la partida que queda.
 
 El territorio pesa porque la comida aparece en una celda libre al azar: a lo
 largo de una partida, la porción de comida que le toca a una serpiente es
@@ -224,8 +282,16 @@ La fórmula lo dice sola, porque `moves_left` la escala.
 El término tiene dos mitades y **las dos son necesarias**:
 
 - `_pickup_value` tasa el mejor `X` que alcancemos primero, descontado
-  `0.90 ** pasos`. Un `X` al que el rival llega antes es suyo y vale 0; hay
-  dos en el tablero, así que ceder uno no es ceder la regla.
+  `0.90 ** pasos`. **Se cede exactamente uno**: aquel al que el rival llega
+  antes y más rápido. El otro se sigue tasando, porque la jugada con la que
+  el rival se lleva el suyo es la jugada con la que deja el nuestro.
+
+  Al principio se cedían *todos* los que el rival tuviera más cerca, y eso
+  costó tres partidas registradas: cuando estaba más cerca de los dos —el
+  **31% de los turnos** de los logs— el término daba cero redondo y nada en
+  el tablero tiraba del bot hacia ningún pickup. Esos turnos se iban en
+  territorio, el bot quedaba más lejos del siguiente, y volvía a llegar
+  segundo. Una serpiente sólo puede estar en un lugar: se cede uno.
 - `_held_multiplier` tasa los escalones que **ya tenemos**, menos los de él,
   cada uno al mismo precio. Es el mismo número en todas las jugadas que no
   agarran un pickup, así que no cambia ninguna decisión ordinaria.
@@ -266,23 +332,56 @@ bien que corra la carrera de dígitos.
 Contra `greedy`, 60 partidas: **100%**, 60W-0L, margen +29869 (antes de v4
 medía 89,5% y +1787).
 
-#### El peso, barrido
+#### El peso, barrido (y barrido mal la primera vez)
 
-40 partidas por punto, semilla 1000, contra el mismo control ciego:
+El primer barrido se hizo contra el control ciego y midió 0,5 → 85,0%,
+1,0 → 90,0% y 2,0 → 85,0%, con 1,0 y 2,0 empatados en margen. **Estaba mal
+medido**: contra un rival que no va por los `X` el peso no decide nada, porque
+los agarramos igual (ver [entrenamiento.md](entrenamiento.md)). Que el valor
+haya terminado siendo el mismo es suerte, no confirmación.
 
-| `PICKUP_WEIGHT` | Victorias | Margen | Comida | Muertes |
-| --- | --- | --- | --- | --- |
-| 0,5 | 85,0% | +10288 | 9,2 vs 10,3 | 4 / 3 |
-| **1,0** | **90,0%** | **+15662** | 8,0 vs 10,6 | **1 / 0** |
-| 2,0 | 85,0% | +15439 | 6,9 vs 9,7 | 1 / 2 |
+Repetido contra `hungry` —este mismo bot, cambiando sólo este número—, una
+primera corrida de 100 partidas dio 1,0 → 51,0% y 2,0 → **60,0%**, y por un
+rato pareció que el óptimo estaba al doble. **No se reprodujo.** Con dos
+semillas más, el A/B limpio queda así (el valor nuevo escrito como 2,75, que
+es 2,0 re-expresado para las tasas corregidas de abajo):
 
-A 40 partidas la diferencia de 85% a 90% es ruido y no se puede leer; el
-margen sí. Con 0,5 el bot subestima el pickup: come 1,2 dígitos más por
-partida y gana 5 mil puntos menos, que es el precio de no ir a buscarlo. Con
-2,0 lo sobreestima: resigna otros 1,1 dígitos y **no compra nada** — el margen
-es el mismo que a 1,0. La forma es una meseta que arranca en 1,0, así que 1,0
-se queda por ser el punto donde el término ya está pago y todavía no empieza a
-cobrar de más, no por ser el primero que se probó.
+| Rival | Peso 1,374 (el de siempre) | Peso 2,75 |
+| --- | --- | --- |
+| `hungry`, semilla 900 | 51,0% / -927 | 52,0% / +1048 |
+| `hungry`, semilla 1500 | 55,0% / +2433 | 56,0% / +259 |
+| `hungry`, semilla 2500 | 55,0% / +1870 | 55,0% / -77 |
+| **promedio** | **53,7% / +1125** | **54,3% / +410** |
+| `farmer`, 60 partidas | **93,3% / +17091** | 83,3% / +14679 |
+| `blind`, 100 partidas | 87,0% | 87,0% |
+
+Empate en victorias contra `hungry`, peor margen, y diez puntos menos contra
+`farmer`. **El peso se queda donde estaba.** El 60,0% era una corrida sola y
+no debería haberse escrito como resultado antes de repetirla; queda acá como
+recordatorio de que una corrida de 100 partidas tiene un error estándar de 5
+puntos y que la diferencia de 51% a 60% cabe adentro de dos.
+
+Lo que el peso alto sí hace es **cambiar muertes por mordidas**: 21/18 muertes
+en vez de 23/7, y 5,1 mordidas por partida en vez de 6,6. Las dos se cancelan.
+
+Y deja a la vista lo que sí es una pista abierta: **contra un rival que
+disputa los `X`, este bot se muere tres veces más que él** (22-24 por cada 100
+partidas contra 5-9), mientras que contra `blind` se muere una o dos veces en
+100. Eso no está explicado y es la punta por la que hay que seguir; pagarlo
+con mordidas no es la forma de cobrarlo.
+
+#### Las tasas de mordida estaban viejas
+
+`TURNS_PER_BITE` y `AVERAGE_BITE_POINTS` son con lo que se tasa un escalón de
+multiplicador, y estaban en 15,0 y 430,0 — ajustados sobre partidas **pre-v4**.
+Medido sobre las 14 partidas v4 registradas: 99 mordidas en 2163 jugadas
+propias es una cada **21,8**, y los dígitos que se comen promedian **4,55** y
+no el 4,3 de un 1..9 uniforme.
+
+La diferencia no es un error de medición, es la regla nueva: desde que un
+tercio de las jugadas se va en pickups, entre mordida y mordida pasa la mitad
+más de tiempo. Con 15,0 el término prometía un 45% más de mordidas futuras de
+las que hay.
 
 ### Los dígitos ajenos son paredes
 

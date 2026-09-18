@@ -123,6 +123,37 @@ Ojo con una trampa que no tiene la copia congelada: el control ciego **sigue
 cobrando el multiplicador si pisa un `X` de casualidad**, y está bien que así
 sea. Lo que no ve es que le conviene buscarlo.
 
+### 2b. Un parámetro de disputa se mide contra alguien que dispute
+
+El corolario de lo anterior, y costó una conclusión entera por segunda vez.
+`PICKUP_WEIGHT` se barrió primero contra el control ciego (`pickup_weight=0`)
+y midió 1,0 y 2,0 **idénticos**, así que se dio por bueno el 1,0. Contra un
+rival que no va por los `X` da lo mismo cuánto valgan: los agarramos igual
+porque no hay nadie enfrente. El barrido no medía nada.
+
+Repetido contra `hungry` —una copia de este mismo bot que sólo cambia ese
+número— el barrido dio diferencias reales entre pesos, donde el control ciego
+daba empate en todo. (El valor no terminó cambiando: ver
+[algoritmo.md](algoritmo.md). Lo que cambió es que ahora hay una medición que
+puede decir que no.)
+
+La regla: **un parámetro que decide una disputa hay que barrerlo contra un
+rival que la dispute.** El control ciego sirve para preguntar "¿entender esta
+regla sirve de algo?"; no sirve para preguntar "¿cuánto debería valer?".
+
+### 2c. Una corrida de 100 partidas no es un resultado
+
+Corolario del mismo episodio, y el error más caro de esta sesión. El peso 2,0
+midió 60,0% contra 51,0% del 1,0 en 100 partidas, se escribió como hallazgo, y
+con dos semillas más quedó en 54,3% contra 53,7%: empate. El error estándar de
+una proporción sobre 100 partidas es 5 puntos, así que 51% y 60% están a menos
+de dos, que es exactamente donde vive el ruido.
+
+**Antes de escribir un número como resultado, repetirlo con otra semilla.** Si
+la segunda semilla no lo reproduce, no era un resultado. Y el margen promedio
+se mueve menos que el porcentaje: cuando las dos métricas se contradicen, la
+que manda es el margen.
+
 ### 3. La arena no es el campeonato
 
 Los rivales de la arena son las otras estrategias de este repositorio. Sirven
