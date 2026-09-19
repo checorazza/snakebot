@@ -504,14 +504,28 @@ class Search:
         return WRONG_DIGIT + self._terms(position, _reach(position, fenced=False), fenced=False)
 
     def _terms(self, position: Position, reach: dict[Cell, int], fenced: bool) -> float:
+        """The four terms, all in points.
+
+        Territory and space are multiplied along with the food, because
+        that is what they are proxies *for*: territory is worth points
+        only in that a snake's share of the board is its share of the
+        digits to come (see `_territory`), and those digits are worth our
+        multiplier times their face value. Left unscaled they quietly
+        switched themselves off when v4 arrived -- measured on the logged
+        boards, territory was contributing 47 points and space 94 against
+        a food term of 2493, where before the multiplier the same three
+        stood at 47, 94 and 250. The ratio is the thing, and scaling
+        restores the one that was tuned.
+        """
         theirs = _their_reach(position, fenced)
         fines = position.fines if fenced else frozenset()
         cells = max(position.board.height * position.board.width, 1)
+        ahead = position.multiplier
         return (
             self._food_weight * _food_value(position, reach, theirs, self._food_decay)
             + self._pickup_weight * _multiplier_value(position, reach, theirs, self._food_decay)
-            + self._territory_weight * _territory(reach, theirs) / cells
-            + self._space_weight * _room(reach, fines) / cells
+            + self._territory_weight * _territory(reach, theirs) / cells * ahead
+            + self._space_weight * _room(reach, fines) / cells * ahead
         )
 
 
