@@ -154,6 +154,48 @@ la segunda semilla no lo reproduce, no era un resultado. Y el margen promedio
 se mueve menos que el porcentaje: cuando las dos métricas se contradicen, la
 que manda es el margen.
 
+### 2d. Cuántas partidas hacen falta, de verdad
+
+Lo más caro que se aprendió en todo el proyecto, y se aprendió tarde: **casi
+todas las mediciones de esta arena estuvieron siempre por debajo de la
+potencia necesaria para ver lo que se les preguntaba.**
+
+Para una diferencia entre dos proporciones cerca del 50%, con 95% de confianza
+y 80% de potencia:
+
+| Efecto a detectar | Partidas **por brazo** |
+| --- | --- |
+| 2 puntos | 9.800 |
+| 3 puntos | 4.356 |
+| 5 puntos | 1.568 |
+| 11,4 puntos | 300 |
+
+Dicho al revés: **con 300 partidas por brazo, lo más chico que se puede
+distinguir del ruido son 11,4 puntos.** Una mejora real de 5 puntos —que en
+este juego sería enorme— sale de una corrida de 300 exactamente igual que una
+mejora de cero. Todos los "no movió nada" de este repositorio medidos con 200
+o 300 partidas hay que releerlos como **"no se pudo saber"**, que no es lo
+mismo.
+
+Se vio en vivo con el escalado de territorio: a 1.200 partidas por brazo daba
++3,6% (IC [-0,4%, +7,6%]) y parecía a punto de ser algo; a 2.400 quedó en
++0,6% (IC [-2,2%, +3,4%]). La primera mitad era la mitad con suerte.
+
+Qué hacer con esto:
+
+- **Calcular la potencia antes de correr el experimento**, no después.
+- Reportar siempre el intervalo. Un número sin intervalo no dice si el
+  experimento podía haber contestado que no.
+- Preferir métricas de baja varianza. Las muertes y las mordidas se resuelven
+  con muestras chicas justamente porque no son proporciones cerca de 0,5: el
+  cambio en `_death_score` mostró 58 → 12 muertes sobre 300 partidas, y eso sí
+  es concluyente, aunque el porcentaje de victorias del mismo experimento no
+  lo fuera.
+- **Aparear por semilla.** Las dos ramas juegan las mismas semillas, así que
+  los márgenes se aparean y la dificultad propia de cada semilla se cancela.
+  `scratchpad/pool.py` hace eso y el test t que sale es bastante más fino que
+  comparar dos promedios.
+
 ### 3. La arena no es el campeonato
 
 Los rivales de la arena son las otras estrategias de este repositorio. Sirven

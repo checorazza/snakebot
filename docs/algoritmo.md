@@ -117,6 +117,24 @@ Cuesta unas 2,6 veces más tiempo, que sigue siendo nada.
 Tres términos, todos en puntos, para que se puedan sumar a los `dígito × 100`
 que vale una comida de verdad:
 
+Territorio y espacio van **multiplicados junto con la comida**, que es de lo
+que son proxy: el territorio vale puntos sólo en la medida en que la porción
+del tablero de una serpiente es su porción de los dígitos que vienen, y esos
+dígitos valen nuestro multiplicador por su valor de cara.
+
+Sin escalar se apagaron solos cuando llegó v4. Medido sobre los tableros
+registrados: territorio aportaba 47 puntos y espacio 94, contra un término de
+comida de 2493 — una relación de 26 a 1, cuando los pesos se habían ajustado a
+una de 2,7 a 1. Escalarlos devuelve exactamente esa relación.
+
+**Lo que no hace es ganar más partidas, hasta donde se pudo medir.** 2.400
+partidas por brazo contra `hungry`: 49,0% contra 48,4%, diferencia +0,6% con
+intervalo [-2,2%, +3,4%], y margen apareado +468 por partida (t = 1,18, mejor
+en 15 de 24 semillas). El punto estimado es positivo en las dos métricas y
+ninguna empeora, pero el efecto —si existe— es más chico que los 2,8 puntos
+que esta muestra puede ver. Se deja puesto porque corrige una relación que v4
+rompió en silencio, no porque esté demostrado que gane.
+
 | Término | Peso | Qué mide |
 | --- | --- | --- |
 | Comida | `FOOD_WEIGHT = 1.0` | Lo que valen los dígitos que vamos a ganar en la carrera por la ventana, cada uno descontado `0.90 ** turnos` ([`game/chain.py`](../game/chain.py), ver abajo), **por nuestro multiplicador** |
