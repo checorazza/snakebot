@@ -715,11 +715,41 @@ def _multiplier_value(
     decay: float,
 ) -> float:
     """What the multiplier is worth here: the steps we already hold over
-    the opponent, plus the best pickup still on the board."""
-    return _held_multiplier(position) + _pickup_value(position, reach, theirs, decay)
+    the opponent, plus the best pickup still on the board -- both worth
+    only as much as the digits we are actually going to win.
+
+    That last clause is the whole of `_food_share`, and leaving it out
+    cost five logged matches in a row. A multiplier multiplies food; if
+    the opponent is taking every digit, another step of it multiplies
+    nothing. Priced at the flat historical bite rate it stayed worth
+    thousands anyway, so the bot kept leaving the cycle to fetch pickups,
+    which is precisely why it was not winning any digits. It reached x6
+    and x7 with nothing to multiply and scored 87 points in 45 turns, and
+    once even finished on -350.
+    """
+    share = _food_share(reach, theirs)
+    return (
+        _held_multiplier(position, share)
+        + _pickup_value(position, reach, theirs, decay, share)
+    )
 
 
-def _held_multiplier(position: Position) -> float:
+def _food_share(reach: dict[Cell, int], theirs: dict[Cell, int] | None) -> float:
+    """Roughly what fraction of the digits still to come will be ours.
+
+    The same argument territory is scored on (see `_territory`): food
+    lands uniformly at random and the cycle is shared, so a snake's share
+    of the digits is about its share of the ground it reaches first. With
+    no opponent on the board every digit is ours.
+    """
+    if theirs is None:
+        return 1.0
+    ours = _territory(reach, theirs)
+    contested = len(reach) + len(theirs)
+    return ours / contested if contested else 0.0
+
+
+def _held_multiplier(position: Position, share: float = 1.0) -> float:
     """The steps we hold, less the steps they hold, each worth every digit
     there is still time to eat.
 
@@ -736,7 +766,7 @@ def _held_multiplier(position: Position) -> float:
     disaster (see `_food_value`).
     """
     steps = position.multiplier - position.their_multiplier
-    return steps * _remaining_food(position, 0)
+    return steps * _remaining_food(position, 0) * share
 
 
 def _pickup_value(
@@ -744,6 +774,7 @@ def _pickup_value(
     reach: dict[Cell, int],
     theirs: dict[Cell, int] | None,
     decay: float,
+    share: float = 1.0,
 ) -> float:
     """The best pickup still going to be there when we arrive, discounted
     by how far off it is.
@@ -765,7 +796,11 @@ def _pickup_value(
     ours = [(cell, reach[cell]) for cell in position.pickups if cell in reach]
     claimed = _claimed_by_them(ours, theirs)
     return max(
-        (_one_pickup(position, steps, decay) for cell, steps in ours if cell != claimed),
+        (
+            _one_pickup(position, steps, decay, share)
+            for cell, steps in ours
+            if cell != claimed
+        ),
         default=0.0,
     )
 
@@ -785,8 +820,11 @@ def _claimed_by_them(ours: list[tuple[Cell, int]], theirs: dict[Cell, int] | Non
     return min(losing)[1] if losing else None
 
 
-def _one_pickup(position: Position, steps: int, decay: float) -> float:
-    return (MULTIPLIER_POINTS + _remaining_food(position, steps)) * decay ** steps
+def _one_pickup(position: Position, steps: int, decay: float, share: float = 1.0) -> float:
+    """The flat 50 is ours whatever happens; the multiplier it buys is
+    only worth the digits we are going to win, hence `share`."""
+    worth = MULTIPLIER_POINTS + _remaining_food(position, steps) * share
+    return worth * decay ** steps
 
 
 def _remaining_food(position: Position, steps: int) -> float:
