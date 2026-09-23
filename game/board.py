@@ -20,6 +20,15 @@ never a hazard, so nothing here or in `game.safety` needs to avoid one --
 see `game.sequence` for what they are worth, which is a great deal more
 than the 50.
 
+A single `'#'` wall also sits on the board: a straight run of cells, odd
+in length and at most 11 long. It is the one obstacle here that is
+neither a snake nor worth points, and it behaves like nothing else in the
+game -- walking into it costs 500 and *leaves the snake where it is*
+rather than killing it. So a wall cell can never be occupied (which is
+what `blocked` means everywhere in this package) and yet stepping at one
+is not a death. `game.walls` holds the rest, including the fact that it
+shrinks from both ends and is therefore a temporary obstacle.
+
 The size is **not** fixed: every match is dealt a board with each side
 drawn between 12 and 20, and it needn't be square. Nothing here assumes
 otherwise -- `height` and `width` are read off the string, and every
@@ -39,6 +48,7 @@ from dataclasses import dataclass, field
 
 FOOD_MARKERS = "123456789"
 MULTIPLIER_MARKER = "X"
+WALL_MARKER = "#"
 
 
 @dataclass
@@ -88,6 +98,11 @@ class Board:
         """Every cell holding a multiplier pickup. Two, in every board the
         server has dealt since the rule came in."""
         return self.find_all(MULTIPLIER_MARKER)
+
+    def wall_positions(self) -> list[tuple[int, int]]:
+        """Every cell of the `#` wall. One straight run at a time, so these
+        are collinear -- `game.walls` is what reads the shape."""
+        return self.find_all(WALL_MARKER)
 
     def food_digits(self) -> dict[tuple[int, int], int]:
         """Every food cell and the digit written on it."""

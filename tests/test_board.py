@@ -146,6 +146,26 @@ class MultiplierPickupTest(unittest.TestCase):
         self.assertEqual(Board.parse("|  1  |").multiplier_positions(), [])
 
 
+class WallTest(unittest.TestCase):
+    """`#` marks the wall. It is not food, not a pickup, not a snake."""
+
+    BOARD = "\n".join(["|# 1 X|", "|#  A |", "|#   B|"])
+
+    def test_finds_every_wall_cell(self):
+        board = Board.parse(self.BOARD)
+
+        self.assertEqual(sorted(board.wall_positions()), [(0, 0), (1, 0), (2, 0)])
+
+    def test_a_wall_is_not_food_and_not_a_pickup(self):
+        board = Board.parse(self.BOARD)
+
+        self.assertEqual(board.food_digits(), {(0, 2): 1})
+        self.assertEqual(board.multiplier_positions(), [(0, 4)])
+
+    def test_a_board_without_a_wall_has_none(self):
+        self.assertEqual(Board.parse("|  1  |").wall_positions(), [])
+
+
 class TerminalCellsTest(unittest.TestCase):
     """A terminal cell is reached but never passed through -- what a digit
     we may not eat is to the search (see game/search.py)."""
