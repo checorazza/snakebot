@@ -44,6 +44,10 @@ class SafetyContext:
     opponent: Snake | None
     blocked: frozenset[tuple[int, int]]
     contested: frozenset[tuple[int, int]] = frozenset()
+    # The `#` cells. They are part of `blocked` as well, because no snake
+    # can ever stand on one -- this set is what tells the difference
+    # between a cell that kills us and a cell that merely fines us.
+    walls: frozenset[tuple[int, int]] = frozenset()
     wanted: int = FIRST_WANTED
     their_delay: int = 0  # see `TurnState.their_delay`
     moves_left: int | None = None  # see `TurnState.moves_left`
@@ -52,25 +56,41 @@ class SafetyContext:
 
     @property
     def safe_moves(self) -> list[Direction]:
-        """Directions that don't die on the very next move and don't
-        swallow a digit we aren't allowed to eat. A multiplier pickup is
-        never struck off: it is free points and a permanent raise.
+        """Directions that don't die on the very next move and don't throw
+        away 500 points. A multiplier pickup is never struck off: it is
+        free points and a permanent raise.
 
-        The two are not equal footing: dying is disqualifying, a wrong
-        digit merely costs 500, so the wrong-digit filter only applies
-        while it leaves something to play. Cornered between a wall and a
-        4 we don't want, we take the 4.
+        Three things are not on equal footing. Dying is disqualifying. A
+        wrong digit costs 500. Butting a `#` also costs 500 *and* wastes
+        the move, since the snake stays where it is. So both fines are
+        filtered out only while that leaves something to play: cornered
+        between a body and a 4 we don't want, we take the 4, and cornered
+        with nothing but a wall to walk at, we walk at the wall -- it is
+        500 points and a lost turn, against a death worth 1500 and the
+        rest of the match.
         """
         survivable = self.survivable_moves
-        return [d for d in survivable if not self._wrong_bite(d)] or survivable
+        free = [d for d in survivable if not self._fined(d)]
+        return free or survivable
 
     @property
     def survivable_moves(self) -> list[Direction]:
-        """Directions that merely don't die, wrong digits included."""
+        """Directions that merely don't die -- wrong digits and walls
+        included, because neither of those kills us."""
         return [d for d in Direction if not self._deadly(d)]
+
+    def _fined(self, direction: Direction) -> bool:
+        """Whether the move costs 500 without killing us."""
+        return self._wrong_bite(direction) or self._walled(direction)
+
+    def _walled(self, direction: Direction) -> bool:
+        """Whether the move butts into the `#`: 500 points and no move."""
+        return step(self.me.head, direction) in self.walls
 
     def _deadly(self, direction: Direction) -> bool:
         cell = step(self.me.head, direction)
+        if cell in self.walls:
+            return False  # a fine and a wasted turn, not a death
         return not self.board.in_bounds(*cell) or cell in self.blocked
 
     def _wrong_bite(self, direction: Direction) -> bool:
@@ -86,7 +106,10 @@ class SafetyContext:
         space rather than a hopeful one -- see `contested`.
         """
         extra = self.contested if contested else frozenset()
-        return self.board.reachable_area(step(self.me.head, direction), self.blocked | extra)
+        # Butting the wall leaves us standing where we are, so the room it
+        # leaves is the room we already have, not the room inside the `#`.
+        landing = self.me.head if self._walled(direction) else step(self.me.head, direction)
+        return self.board.reachable_area(landing, self.blocked | extra)
 
     @property
     def uncontested_moves(self) -> list[Direction]:
@@ -108,13 +131,15 @@ class SafetyContext:
         if me is None:
             return None
         opponent = opponent_snake(board, state.side)
-        blocked = me.occupied | (opponent.occupied if opponent else frozenset())
+        walls = frozenset(board.wall_positions())
+        blocked = me.occupied | (opponent.occupied if opponent else frozenset()) | walls
         return cls(
             board=board,
             me=me,
             opponent=opponent,
             blocked=blocked,
             contested=_contested_cells(board, opponent, blocked),
+            walls=walls,
             wanted=state.wanted,
             their_delay=state.their_delay,
             moves_left=state.moves_left,
