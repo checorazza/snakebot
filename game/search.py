@@ -69,6 +69,7 @@ from game.chain import DEFAULT_DECAY, best_chain
 from game.board import Board
 from game.direction import Direction, step
 from game.safety import SafetyContext
+from game.walls import WALL_PENALTY, shrunk
 from game.sequence import (
     FIRST_MULTIPLIER,
     FIRST_WANTED,
@@ -243,6 +244,7 @@ class Position:
     theirs: Body | None
     food: tuple[tuple[Cell, int], ...]  # (cell, digit), frozen so Position stays hashable
     pickups: frozenset[Cell] = frozenset()  # the `X` cells, a step of multiplier each
+    walls: frozenset[Cell] = frozenset()  # the `#` cells; see `game.walls`
     wanted: int = FIRST_WANTED  # shared: one cycle, both snakes
     multiplier: int = FIRST_MULTIPLIER  # ours; every digit we eat pays this many times
     their_multiplier: int = FIRST_MULTIPLIER
@@ -251,7 +253,10 @@ class Position:
 
     @property
     def blocked(self) -> frozenset[Cell]:
-        return frozenset(self.mine) | frozenset(self.theirs or ())
+        """Cells no snake can stand on. The `#` belongs here -- walking at
+        one leaves us where we are -- even though, unlike a body, it does
+        not kill and it will not be there for long (`game.walls`)."""
+        return frozenset(self.mine) | frozenset(self.theirs or ()) | self.walls
 
     @property
     def fines(self) -> frozenset[Cell]:
@@ -276,6 +281,7 @@ class Position:
             theirs=order_body(opponent.head, opponent.occupied) if opponent else None,
             food=tuple(sorted(context.board.food_digits().items())),
             pickups=frozenset(context.board.multiplier_positions()),
+            walls=context.walls,
             wanted=context.wanted if wanted is None else wanted,
             multiplier=context.multiplier,
             their_multiplier=context.their_multiplier,
@@ -380,7 +386,17 @@ class Search:
         rather than points banked now. It does not grow the snake, which
         `_stepped` already gets right: a pickup is not food, so nothing is
         swallowed and the tail advances as on any ordinary move.
+
+        The `#` is the fourth, and the only one where the snake does not
+        end up somewhere new: the move costs 500 and is otherwise thrown
+        away. It is still worth generating, because it is the one legal
+        move on a board where every other direction is a body or an edge
+        -- 500 points against the 1500 and the forfeited match a death
+        costs. The wall shrinks either way, so the position it leaves is
+        the one with a round taken off the wall.
         """
+        if step(position.mine.head, direction) in position.walls:
+            return float(WALL_PENALTY), position.replacing(walls=shrunk(position.walls))
         mine, eaten = _stepped(position.mine, direction, position.digits)
         if mine.head in position.pickups:
             return float(MULTIPLIER_POINTS), position.replacing(
@@ -419,6 +435,12 @@ class Search:
         digit and the position reads as fine, though they have just
         banked the points.
         """
+        if step(position.theirs.head, direction) in position.walls:
+            # They butt the wall: they stay put, 500 poorer, and it is our
+            # move again. Their loss counts for us exactly as their gains
+            # count against us.
+            bounced = position.replacing(walls=shrunk(position.walls))
+            return self._our_best(bounced, rounds) - float(WALL_PENALTY)
         theirs, eaten = _stepped(position.theirs, direction, position.digits)
         blocked = frozenset(position.mine) | frozenset(theirs.cells[1:])
         if _dies(position.board, theirs.head, blocked):
@@ -594,18 +616,23 @@ def _their_replies(position: Position) -> list[Direction]:
     inflated by a move no bot in the logs has ever played.
     """
     alive = [d for d in Direction if not _reply_dies(position, d)]
-    return _without_wrong_bites(position, alive) or alive
+    return _without_fines(position, alive) or alive
 
 
-def _without_wrong_bites(position: Position, directions: list[Direction]) -> list[Direction]:
+def _without_fines(position: Position, directions: list[Direction]) -> list[Direction]:
+    """The replies that cost them nothing: no wrong digit and no `#`.
+    Both are 500-point mistakes we should not assume they make."""
     digits = position.digits
     return [
         d for d in directions
         if digits.get(step(position.theirs.head, d)) in (None, position.wanted)
+        and step(position.theirs.head, d) not in position.walls
     ]
 
 
 def _reply_dies(position: Position, direction: Direction) -> bool:
+    if step(position.theirs.head, direction) in position.walls:
+        return False  # they bounce off it 500 points poorer, not dead
     theirs, _ = _stepped(position.theirs, direction, position.digits)
     blocked = frozenset(position.mine) | frozenset(theirs.cells[1:])
     return _dies(position.board, theirs.head, blocked)
