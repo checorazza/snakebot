@@ -73,6 +73,7 @@ from game.sequence import (
     score_for,
 )
 from game.state import TurnState
+from game.walls import MAX_WALL, WALL_PENALTY, shrunk
 from training.camper import CamperStrategy, make_dawdler, make_farmer, make_hoverer
 
 # Each dimension is drawn independently per match, so games are played on
@@ -84,6 +85,7 @@ MAX_SIDE = 20
 FOOD_ON_BOARD = 5
 PICKUPS_ON_BOARD = 2
 PICKUP_MARKER = "X"
+WALL_MARKER = "#"
 
 
 def following_n(digit: int, times: int) -> int:
@@ -126,6 +128,10 @@ class SnakeGame:
     scores: dict[str, int] = field(default_factory=lambda: {"A": 0, "B": 0})
     food: dict[tuple[int, int], int] = field(default_factory=dict)
     pickups: set[tuple[int, int]] = field(default_factory=set)
+    walls: set[tuple[int, int]] = field(default_factory=set)
+    # Both sides move before the wall shrinks, so the shrink is owed once
+    # per round rather than once per move.
+    _moved_this_round: int = 0
     multipliers: dict[str, int] = field(
         default_factory=lambda: {"A": FIRST_MULTIPLIER, "B": FIRST_MULTIPLIER}
     )
@@ -141,6 +147,7 @@ class SnakeGame:
             self._place(following_n(FIRST_WANTED, offset))
         for _ in range(PICKUPS_ON_BOARD):
             self._place_pickup()
+        self._place_wall()
 
     @property
     def board_size(self) -> str:
@@ -169,6 +176,8 @@ class SnakeGame:
             grid[row][col] = str(digit)
         for row, col in self.pickups:
             grid[row][col] = PICKUP_MARKER
+        for row, col in self.walls:
+            grid[row][col] = WALL_MARKER
 
     def state_for(self, side: str) -> TurnState:
         return TurnState.from_event_data(
@@ -190,10 +199,26 @@ class SnakeGame:
         """Move `side` one step, killing it if that step is illegal."""
         body = self.bodies[side]
         head = step(body[0], direction)
-        if self._is_fatal(head):
+        if head in self.walls:
+            # 500 points and the snake stays exactly where it is. Not a
+            # death, and the game goes on -- see game/walls.py.
+            self.scores[side] += WALL_PENALTY
+        elif self._is_fatal(head):
             self.dead = side
             return
-        self._advance(side, body, head)
+        else:
+            self._advance(side, body, head)
+        self._round_passed()
+
+    def _round_passed(self) -> None:
+        """The wall shrinks once both players have had their move."""
+        self._moved_this_round += 1
+        if self._moved_this_round < len(SIDES):
+            return
+        self._moved_this_round = 0
+        self.walls = set(shrunk(frozenset(self.walls)))
+        if not self.walls:
+            self._place_wall()
 
     def _is_fatal(self, head: tuple[int, int]) -> bool:
         row, col = head
@@ -242,8 +267,29 @@ class SnakeGame:
         if free:
             self.pickups.add(self.rng.choice(free))
 
+    def _place_wall(self) -> None:
+        """A straight run of odd length up to `MAX_WALL` on empty cells.
+
+        Tries a few times and gives up rather than loop: on a crowded
+        board there may be no room for a run of any length, and a turn
+        without a wall is a fair reading of that.
+        """
+        free = set(self._free_cells())
+        for _ in range(20):
+            length = self.rng.randrange(1, MAX_WALL + 1, 2)
+            vertical = self.rng.random() < 0.5
+            row = self.rng.randrange(self.rows)
+            col = self.rng.randrange(self.cols)
+            cells = {
+                (row + i, col) if vertical else (row, col + i)
+                for i in range(length)
+            }
+            if cells <= free:
+                self.walls = cells
+                return
+
     def _free_cells(self) -> list[tuple[int, int]]:
-        taken = self.occupied | set(self.food) | self.pickups
+        taken = self.occupied | set(self.food) | self.pickups | self.walls
         return [
             (r, c)
             for r in range(self.rows)

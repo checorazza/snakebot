@@ -332,6 +332,80 @@ class GameResultTest(unittest.TestCase):
             result.winner = "B"
 
 
+class WallTest(unittest.TestCase):
+    """The `#`, as the server plays it -- see game/walls.py."""
+
+    def test_a_board_starts_with_one_wall(self):
+        self.assertTrue(_game().walls)
+
+    def test_the_wall_is_a_straight_odd_run_within_the_limit(self):
+        from game.walls import MAX_WALL, is_vertical
+
+        for seed in range(30):
+            walls = _game(seed).walls
+            self.assertTrue(1 <= len(walls) <= MAX_WALL, walls)
+            self.assertEqual(len(walls) % 2, 1, walls)
+            axis = 0 if is_vertical(walls) else 1
+            spread = {cell[axis] for cell in walls}
+            self.assertEqual(len(spread), len(walls), walls)  # contiguous, one per step
+
+    def test_a_wall_never_shares_a_cell_with_anything_else(self):
+        for seed in range(30):
+            game = _game(seed)
+            self.assertFalse(game.walls & set(game.food))
+            self.assertFalse(game.walls & game.pickups)
+            self.assertFalse(game.walls & game.occupied)
+
+    def test_butting_it_costs_five_hundred_and_the_snake_stays_put(self):
+        from game.walls import WALL_PENALTY
+
+        game = _game()
+        game.bodies["A"] = [(5, 5), (5, 4)]
+        game.walls = {(4, 5)}
+        before = list(game.bodies["A"])
+
+        game.apply("A", Direction.UP)
+
+        self.assertEqual(game.scores["A"], WALL_PENALTY)
+        self.assertEqual(game.bodies["A"], before)
+        self.assertIsNone(game.dead)
+
+    def test_butting_it_is_not_a_death(self):
+        game = _game()
+        game.bodies["A"] = [(5, 5), (5, 4)]
+        game.walls = {(4, 5)}
+
+        game.apply("A", Direction.UP)
+
+        self.assertIsNone(game.dead)
+
+    def test_it_shrinks_once_a_round_not_once_a_move(self):
+        game = _game()
+        game.walls = {(6, 4), (6, 5), (6, 6)}
+
+        game.apply("A", Direction.DOWN)
+        self.assertEqual(len(game.walls), 3)  # A has moved, B has not
+
+        game.apply("B", Direction.UP)
+        self.assertEqual(len(game.walls), 1)  # the round is over
+
+    def test_a_spent_wall_is_replaced(self):
+        game = _game()
+        game.walls = {(6, 5)}
+
+        game.apply("A", Direction.DOWN)
+        game.apply("B", Direction.UP)
+
+        self.assertTrue(game.walls)
+        self.assertNotEqual(game.walls, {(6, 5)})
+
+    def test_the_board_draws_it_as_hash(self):
+        game = _game()
+        row, col = next(iter(game.walls))
+
+        self.assertEqual(game.render().splitlines()[row][col + 1], "#")
+
+
 class MultiplierTest(unittest.TestCase):
     """The pickups, as the server plays them."""
 
