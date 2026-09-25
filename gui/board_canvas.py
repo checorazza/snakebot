@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import tkinter as tk
 
-from game.board import FOOD_MARKERS, MULTIPLIER_MARKER, Board
+from game.board import FOOD_MARKERS, MULTIPLIER_MARKER, WALL_MARKER, Board
 from game.snake import opponent_snake, own_snake
 
 CELL_SIZE = 24
@@ -21,6 +21,12 @@ LEGACY_FOOD = "*"  # unnumbered food, so old logs still replay
 # is always right, while four of the five digits cost 500.
 COLOR_PICKUP = "#8e24aa"
 COLOR_PICKUP_TEXT = "#ffffff"
+# The `#` wall: an obstacle, not a prize and not a snake, so it gets a
+# colour that reads as neither. It is drawn solid because that is what it
+# is to a snake -- a cell that cannot be entered -- even though it is
+# temporary and will shrink away from its ends (see game/walls.py).
+COLOR_WALL = "#78909c"
+COLOR_WALL_TEXT = "#263238"
 COLOR_OWN_HEAD = "#43a047"
 COLOR_OWN_BODY = "#a5d6a7"
 COLOR_OPPONENT_HEAD = "#e53935"
@@ -54,13 +60,13 @@ class BoardCanvas:
         cell = board.at(row, col)
         color = _cell_color(cell, (row, col), me, opponent)
         canvas.create_rectangle(x0, y0, x1, y1, fill=color, outline=COLOR_GRID)
-        if cell in FOOD_MARKERS or cell == MULTIPLIER_MARKER:
+        glyph = _glyph_color(cell)
+        if glyph:
             # The digit is the whole point of a piece now -- which one it
             # is decides whether eating it pays or costs 500 -- and an `X`
-            # has to be readable as an `X` and not as some other digit.
+            # or a `#` has to be readable as itself, not as some digit.
             canvas.create_text(
-                (x0 + x1) / 2, (y0 + y1) / 2, text=cell,
-                fill=COLOR_PICKUP_TEXT if cell == MULTIPLIER_MARKER else COLOR_FOOD_TEXT,
+                (x0 + x1) / 2, (y0 + y1) / 2, text=cell, fill=glyph,
                 font=("TkDefaultFont", max(size // 2, 6), "bold"),
             )
 
@@ -77,13 +83,29 @@ def _cell_color(cell: str, pos: tuple[int, int], me, opponent) -> str:
 
 
 def _prize_color(cell: str) -> str | None:
-    """The colour of something worth eating, or None if the cell isn't
-    one. The two kinds are deliberately different colours: a pickup is
-    always worth taking, while four digits in five cost 500."""
+    """The colour of whatever is sitting on the cell, or None for bare
+    floor. Three kinds, three deliberately different colours: a pickup is
+    always worth taking, four digits in five cost 500, and the wall is
+    not worth anything at all -- it is the one that costs 500 and takes
+    the move with it."""
+    if cell == WALL_MARKER:
+        return COLOR_WALL
     if cell == MULTIPLIER_MARKER:
         return COLOR_PICKUP
     if cell in FOOD_MARKERS or cell == LEGACY_FOOD:
         return COLOR_FOOD
+    return None
+
+
+def _glyph_color(cell: str) -> str | None:
+    """The colour to write the cell's own character in, or None when there
+    is nothing to write."""
+    if cell == WALL_MARKER:
+        return COLOR_WALL_TEXT
+    if cell == MULTIPLIER_MARKER:
+        return COLOR_PICKUP_TEXT
+    if cell in FOOD_MARKERS:
+        return COLOR_FOOD_TEXT
     return None
 
 

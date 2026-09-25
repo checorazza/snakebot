@@ -14,11 +14,13 @@ from gui.board_canvas import (
     COLOR_BACKGROUND,
     COLOR_FOOD,
     COLOR_PICKUP,
+    COLOR_WALL,
     LEGACY_FOOD,
     _cell_color,
+    _glyph_color,
 )
 
-ROWS = ["aaA  1  X", "    *   B"]
+ROWS = ["aaA  1  X", "  # *   B"]
 
 
 def _colors(rows: list[str] = ROWS, side: str = "A") -> dict[str, str]:
@@ -56,6 +58,35 @@ class CellColorTest(unittest.TestCase):
         colors = _colors()
         for cell in ("A", "a", "B"):
             self.assertNotIn(colors[cell], (COLOR_BACKGROUND, COLOR_FOOD, COLOR_PICKUP))
+
+
+class WallTest(unittest.TestCase):
+    """The `#` was invisible when the rule shipped: `_cell_color` had no
+    case for it, so a wall drew as bare floor and the bot appeared to
+    swerve around nothing. This file already existed because the `X`
+    pickups did exactly the same thing a rule earlier."""
+
+    def test_a_wall_is_drawn_and_is_not_the_background(self):
+        self.assertEqual(_colors()["#"], COLOR_WALL)
+        self.assertNotEqual(COLOR_WALL, COLOR_BACKGROUND)
+
+    def test_a_wall_looks_like_neither_food_nor_a_pickup(self):
+        # It is the one thing on the board worth no points at all.
+        self.assertNotIn(COLOR_WALL, (COLOR_FOOD, COLOR_PICKUP))
+
+    def test_a_wall_carries_its_own_character(self):
+        self.assertIsNotNone(_glyph_color("#"))
+
+    def test_bare_floor_carries_no_character(self):
+        self.assertIsNone(_glyph_color(" "))
+
+    def test_every_marker_on_the_board_is_visible(self):
+        # The regression test for the whole class of bug: nothing that is
+        # not empty space may share the background colour.
+        colors = _colors()
+        for cell, color in colors.items():
+            if cell != " ":
+                self.assertNotEqual(color, COLOR_BACKGROUND, f"{cell!r} is invisible")
 
 
 if __name__ == "__main__":
