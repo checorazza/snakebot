@@ -30,6 +30,7 @@ from bot.strategy import (
     _roomiest,
 )
 from game.analysis import GameAnalysis, analyze
+from game.closeout import DEFAULT_CUSHION, fatal_move, wins_by_ending_now
 from game.direction import Direction, step
 from game.hesitation import OpponentWatch
 from game.safety import SafetyContext
@@ -65,6 +66,39 @@ class Strategy(ABC):
     @abstractmethod
     def choose_move(self, state: TurnState, analysis: GameAnalysis) -> Direction:
         """Return the move for this turn, given a pre-computed analysis."""
+
+
+class CloseOutStrategy(Strategy):
+    """Ends the match, on purpose, by dying.
+
+    The only tactic here that does not read the board for an answer: it
+    reads the scoreboard. A death ends the game and moves the margin
+    1500 points, so a lead bigger than that is already a win and the
+    move that collects it is the move that kills us. See
+    `game.closeout` for the rule, the evidence, and which kinds of death
+    are certain enough to aim at.
+
+    It sits above `EscapeStrategy` because there is nothing left to
+    escape *to*: no danger, trap, food or territory can improve on a
+    result that is already final.
+    """
+
+    def __init__(self, cushion: int = DEFAULT_CUSHION):
+        self.cushion = cushion
+
+    def applies(self, state: TurnState) -> bool:
+        return wins_by_ending_now(state.lead, self.cushion)
+
+    def choose_move(self, state: TurnState, analysis: GameAnalysis) -> Direction:
+        context = SafetyContext.for_turn(state)
+        if context is None or not context.safe_moves:
+            return random.choice(list(Direction))
+
+        # Nothing fatal within reach is not a position that comes up --
+        # our own neck always touches our head -- but if it ever did,
+        # staying alive with the lead is the next best thing.
+        move = fatal_move(context)
+        return move if move is not None else _roomiest(context, context.safe_moves)
 
 
 class EscapeStrategy(Strategy):
@@ -231,11 +265,11 @@ class TerritoryStrategy(Strategy):
         return _roomiest(context, context.safe_moves)
 
 
-def _should_escape(analysis: GameAnalysis) -> bool:
+def _should_escape(state: TurnState, analysis: GameAnalysis) -> bool:
     return analysis.immediate_danger or analysis.i_am_trappable
 
 
-def _is_board_crowded(analysis: GameAnalysis) -> bool:
+def _is_board_crowded(state: TurnState, analysis: GameAnalysis) -> bool:
     return analysis.board_crowded
 
 
@@ -244,6 +278,12 @@ class StrategySelector:
     move itself, see the class docstrings above for that -- following a
     fixed priority order:
 
+    0. `CloseOutStrategy`, whenever our lead is bigger than what dying
+       costs. A death ends the match, so such a lead is already a
+       finished win and the rest of this list is about a game that no
+       longer needs playing (`game.closeout`). It is the one tier that
+       reads the scoreboard rather than the board, which is why the
+       priority entries take the `TurnState` as well as the analysis.
     1. `EscapeStrategy`, whenever `analysis.immediate_danger` or
        `analysis.i_am_trappable` -- this check runs first and returns
        immediately, so nothing below it can ever override escape,
@@ -299,22 +339,26 @@ class StrategySelector:
         attack_threshold: float = DEFAULT_ATTACK_THRESHOLD,
         aggressive_threshold: float = DEFAULT_AGGRESSIVE_THRESHOLD,
         food_threshold: float = DEFAULT_FOOD_THRESHOLD,
+        close_out_cushion: int = DEFAULT_CUSHION,
+        search: Search | None = None,
     ):
         self.attack_threshold = attack_threshold
         self.aggressive_threshold = aggressive_threshold
         self.food_threshold = food_threshold
 
+        self.close_out = CloseOutStrategy(cushion=close_out_cushion)
         self.escape = EscapeStrategy()
         self.attack = AttackStrategy()
         self.aggressive = AggressiveStrategy()
-        self.food = FoodStrategy()
+        self.food = FoodStrategy(search)
         self.survival = SurvivalStrategy()
         self.territory = TerritoryStrategy()
 
         # Priority order, condition-then-strategy: `select()` just walks
         # this and returns the first match, so each numbered tier above
         # is exactly one entry here, in the same order.
-        self._priority: list[tuple[Callable[[GameAnalysis], bool], Strategy]] = [
+        self._priority: list[tuple[Callable[[TurnState, GameAnalysis], bool], Strategy]] = [
+            (lambda state, _analysis: self.close_out.applies(state), self.close_out),
             (_should_escape, self.escape),
             (self._should_attack, self.attack),
             (self._is_aggressive_opportunity, self.aggressive),
@@ -324,25 +368,24 @@ class StrategySelector:
 
     def select(self, state: TurnState, analysis: GameAnalysis) -> Strategy:
         for should_select, strategy in self._priority:
-            if should_select(analysis):
+            if should_select(state, analysis):
                 return strategy
         return self.territory
 
-    def _should_attack(self, analysis: GameAnalysis) -> bool:
+    def _should_attack(self, state: TurnState, analysis: GameAnalysis) -> bool:
         return analysis.opponent_trappable or analysis.attack_opportunity_score >= self.attack_threshold
 
-    def _is_aggressive_opportunity(self, analysis: GameAnalysis) -> bool:
+    def _is_aggressive_opportunity(self, state: TurnState, analysis: GameAnalysis) -> bool:
         return analysis.attack_opportunity_score >= self.aggressive_threshold
 
-    def _should_seek_food(self, analysis: GameAnalysis) -> bool:
+    def _should_seek_food(self, state: TurnState, analysis: GameAnalysis) -> bool:
         return analysis.can_reach_food and analysis.food_opportunity_score >= self.food_threshold
 
 
 def _behind(state: TurnState) -> bool:
     """Whether we trail on points -- see `game.hesitation` for why a
     standoff is only worth breaking then."""
-    ours, theirs = (state.score_1, state.score_2) if state.side == "A" else (state.score_2, state.score_1)
-    return ours < theirs
+    return state.lead < 0
 
 
 class TacticalStrategy(MoveStrategy):
