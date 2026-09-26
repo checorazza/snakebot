@@ -47,6 +47,13 @@ class TurnState:
         return self.multiplier_2 if self.side == "A" else self.multiplier_1
 
     @property
+    def lead(self) -> int:
+        """Our score minus theirs. The only number that decides the
+        match, and -- since a death ends the game outright -- the number
+        that says whether dying wins it (`game.closeout`)."""
+        return (self.score_1 - self.score_2) if self.side == "A" else (self.score_2 - self.score_1)
+
+    @property
     def moves_left(self) -> int | None:
         """How many more moves we get: `remaining_moves` counts both
         sides' moves and we are about to make one of them. None when the
