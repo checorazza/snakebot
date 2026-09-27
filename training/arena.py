@@ -75,6 +75,7 @@ from game.sequence import (
 from game.state import TurnState
 from game.walls import MAX_WALL, WALL_PENALTY, shrunk
 from training.camper import CamperStrategy, make_dawdler, make_farmer, make_hoverer
+from training.closer import blind_to_close_outs, closing, weighing_pickups
 
 # Each dimension is drawn independently per match, so games are played on
 # tall boards, wide boards and square ones in the proportions the real
@@ -113,6 +114,13 @@ STRATEGIES = {
     "dawdler": make_dawdler,
     "hoverer": make_hoverer,
     "farmer": make_farmer,  # the v4 opponent that wins on multiplier
+    # The v5 habit, and the control for it -- see `training/closer.py`.
+    "blind": blind_to_close_outs,
+    "greedy-closer": closing(GreedyStrategy),
+    "farmer-closer": closing(make_farmer),
+    "tactical-closer": closing(blind_to_close_outs),
+    "pickups-half": weighing_pickups(0.69),
+    "pickups-none": weighing_pickups(0.0),
 }
 
 
