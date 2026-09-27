@@ -25,6 +25,7 @@ nada de abajo puede pisar a nada de arriba.
 
 | # | Táctica | Se activa cuando |
 | --- | --- | --- |
+| 0 | `CloseOutStrategy` | Vamos ganando por más de 1500 |
 | 1 | `EscapeStrategy` | `immediate_danger` o `i_am_trappable` |
 | 2 | `AttackStrategy` | `opponent_trappable`, o el score de ataque llega a `attack_threshold` (1.0) |
 | 3 | `AggressiveStrategy` | El score llega a `aggressive_threshold` (1.0) |
@@ -32,12 +33,101 @@ nada de abajo puede pisar a nada de arriba.
 | 5 | `SurvivalStrategy` | `board_crowded` |
 | 6 | `TerritoryStrategy` | Por defecto |
 
-Que escapar vaya primero es deliberado: un score de ataque de 0.95 con
-`immediate_danger=True` igual escapa.
+Que escapar vaya antes que atacar es deliberado: un score de ataque de 0.95
+con `immediate_danger=True` igual escapa. Y que cerrar la partida vaya antes
+que escapar también: si la partida ya está ganada no queda nada de qué
+escapar.
 
 En la práctica, midiendo sobre partidas simuladas, **el 98% de los turnos
 caen en `FoodStrategy`**. Las demás tácticas son casos de borde, y eso está
 bien: son las que evitan los desastres.
+
+### Cerrar la partida
+
+La táctica 0 es la única que no mira el tablero: mira el marcador. Morir
+**termina la partida en el acto** —las 36 muertes registradas son, las 36, el
+último evento de su archivo, con `remaining_moves` todavía en los cientos— y
+mueve el margen 1500 puntos. O sea que una ventaja de más de 1500 ya es una
+partida ganada, y la jugada que la cobra es la que nos mata.
+
+Es como gana `rivaluno`, y hasta donde muestran los logs no gana de
+ninguna otra manera: en las **veinte** partidas que nos sacó muriéndose iba
+ganando por entre 1597 y 3154, y en las veinte tenía jugada legal disponible.
+Diez de esas veinte son los logs nuevos de `logs/training data`.
+
+Nosotros no lo hicimos nunca. En **52 de las 108** partidas de
+`logs/training data` nuestra ventaja pasó los 1500 en algún momento y seguimos
+jugando hasta perderla, algunas desde alturas absurdas: +17550, +16894,
++14797. No son partidas que se nos escaparon por poco, son partidas
+terminadas que devolvimos.
+
+Contando sobre las 281 partidas registradas, y con la salvedad grande de que
+es un contrafáctico —los dos bots jugarían distinto— la aritmética queda así:
+
+| | Récord |
+| --- | --- |
+| Lo que pasó | 173-108, **61,6%** |
+| Si sólo cerramos nosotros | 225-56, **80,1%** |
+| Si cierran los dos (gana el primero que cruza) | 145-136, 51,6% |
+| Si sólo cierran ellos | 122-159, **43,4%** |
+
+La última fila es la que obliga: la regla no es sólo una oportunidad, es una
+defensa. En 51 de nuestras 173 victorias el rival cruzó los 1500 antes que
+nosotros y no lo cobró. El día que lo cobren, esas 51 son derrotas.
+
+Qué muerte elegir no es indistinto, y `game/closeout.py` tiene el orden: el
+`#` no sirve (cobra 500 y deja la serpiente donde está, no mata), y la propia
+cola tampoco, porque si el servidor permite seguirla —la duda que
+[reglas-del-juego.md](reglas-del-juego.md) deja abierta— perderíamos la jugada
+justo en el momento en que la partida estaba ganada. Queda salir del tablero
+primero, después el cuerpo del rival, después el propio.
+
+Lo que cambia más allá de las victorias gratis: **la partida ya no se decide
+en `remaining_moves == 0`**. Se decide en cuanto alguno saca 1500 de ventaja.
+Es una carrera a un margen.
+
+#### Lo que midió
+
+Control: **el mismo bot con el cierre apagado** (`blind`, un
+`close_out_cushion` inalcanzable), código idéntico y misma profundidad, ciego
+nada más que a esta regla. Lados alternados.
+
+| Rival | Partidas | Victorias | Margen | Comida | Muertes |
+| --- | --- | --- | --- | --- | --- |
+| `blind`, semilla 1000 | 20 | 95,0% | +614 | 3,3 vs 2,5 | 19 / 0 |
+| `blind`, semilla 2000 | 100 | **82,0%** | **−1311** | 3,4 vs 3,2 | 83 / 3 |
+| `tactical-closer`, semilla 1000 | 100 | 54,0% | +71 | 1,6 vs 1,6 | 53 / 47 |
+| `greedy-closer`, semilla 1000 | 100 | 87,0% | +1169 | 1,6 vs 3,5 | 86 / 14 |
+
+Y sobre los tableros reales: de las **52 posiciones registradas** en
+`logs/training data` en las que nuestra ventaja pasó los 1500, el bot ahora
+cierra la partida en **las 52**. Sobre 400 turnos muestreados por debajo de la
+línea no elige una jugada mortal ni una vez.
+
+Hay que leer la columna del margen con cuidado, porque **empeora a propósito**.
+Cerrar cobra `ventaja − 1500`, que suele ser poca cosa; las partidas que
+igual se pierden se pierden por mucho. O sea que el margen promedio baja
+mientras las victorias suben 30 puntos. Si el campeonato se ordenara por
+puntos y no por partidas ganadas, esta regla estaría mal; como se ordena por
+partidas, es la jugada.
+
+La fila del espejo es la tranquilizadora: contra una copia de sí mismo que
+también cierra, el bot mide 54,0%, o sea nada —que es lo que tiene que medir
+un espejo—. Las 53/47 muertes son las dos copias cobrando; el `food 1,6 vs
+1,6` dice lo demás: **con los dos lados cerrando, la partida se acaba después
+de un par de mordidas**. Lo que se juega ahora es la apertura.
+
+La fila del `greedy-closer` contesta de paso una pregunta que abrían los logs
+nuevos. Contra `rivaluno` nos llevamos 61 pickups contra 38 y 19 mordidas
+contra 33, y perdimos las diez: parecía que el término de multiplicador estaba
+inflado —un multiplicador se paga sobre las mordidas que vienen después, y una
+partida que termina a los 1500 de margen tiene muchas menos de las que
+`moves_left` promete—. Contra un `greedy` que también cierra pasa exactamente
+lo mismo y ganamos 87 de 100: `food 1,6 vs 3,5`, `X 5,1 vs 0,3`. **El
+multiplicador no es el camino lento a los 1500, es el rápido**, porque una
+sola mordida a x5 ya cruza la línea. El peso se queda donde estaba; queda
+`pickups-half` y `pickups-none` en el arena para barrerlo en serio, que es lo
+que todavía falta.
 
 ### Los umbrales de ataque, y por qué son 1.0
 

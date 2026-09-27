@@ -40,6 +40,8 @@ La carpeta [`docs/`](docs/) explica el proyecto por dentro:
 
 Entre sus principales funcionalidades se encuentran:
 
+- Cierre de partida: morir termina el juego, así que una ventaja de más de
+  1500 puntos se cobra en el acto y no se devuelve.
 - Inteligencia de juego
 - Detección de movimientos inmediatamente mortales.
 - Detección de espacios reducidos.

@@ -64,6 +64,21 @@ come —el hábito del rival de los logs de septiembre, ver
 [algoritmo.md](algoritmo.md)—. Los lados se alternan partida por medio para
 que ninguna se quede con la ventaja de mover primero.
 
+A eso se le suman las que miden la regla de cierre
+([`training/closer.py`](../training/closer.py)):
+
+- `blind` — **el control**: este mismo bot con el cierre apagado
+  (`close_out_cushion` inalcanzable). Código idéntico, misma profundidad,
+  ciego nada más que a esta regla. Es contra quien hay que medirla.
+- `greedy-closer`, `farmer-closer`, `tactical-closer` — cualquiera de las
+  otras, más el hábito de `rivaluno`. Medir la regla sólo contra rivales
+  que no la tienen mide la mitad: las partidas que cerramos nosotros y nunca
+  las que nos cierran a nosotros.
+- `pickups-half`, `pickups-none` — el bot con el término de multiplicador a
+  la mitad y apagado, para la pregunta que abren los logs nuevos: contra un
+  rival que termina la partida temprano, un multiplicador se paga sobre
+  mordidas que ya no van a pasar.
+
 Salida:
 
 ```

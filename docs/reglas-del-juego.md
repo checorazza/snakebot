@@ -169,16 +169,45 @@ sobrevivir dominaba todo lo demás; ahora un solo `9` con x3 paga 2700, así que
 el peso relativo cambió y **la comida puede valer más que una muerte**. El +1
 por turno sigue siendo ruido: 150 puntos en toda la partida.
 
-Gana quien tenga **más puntos** cuando `remaining_moves` llega a 0. Morir no es
-perder automáticamente: es un golpe de 1500 al marcador y nada más, y en los
-logs hay partidas ganadas por el que murió. El −500 propio lo confirman los
-logs; el +1000 al sobreviviente es la lectura de los marcadores finales y no
-está verificado jugada por jugada.
+Gana quien tenga **más puntos** cuando la partida termina. El −500 propio y el
++1000 al sobreviviente los confirman los logs, jugada por jugada: en las diez
+muertes propias de `logs/training data` el margen se movió exactamente −1500,
+y en las veinte ajenas exactamente +1501 —el punto de más es el turno que nos
+pagaron por mover—.
+
+### La partida termina cuando alguien muere
+
+Y es lo más importante de esta página después del orden de los turnos.
+
+Morir no es sólo un golpe al marcador: **corta la partida ahí mismo**. Las 36
+muertes registradas en `logs/`, `logs/training data` y `logs/aborted` son, las
+36, el último evento de su archivo, con el marcador congelado donde estaba y
+`remaining_moves` lejos de cero —233, 236, 220 en las más tempranas—. No hay
+una sola partida en la que alguien muera y el juego siga.
+
+De ahí sale la consecuencia que decide el campeonato: **quien va ganando por
+más de 1500 ya ganó**, porque puede cobrar la diferencia caminando contra un
+cuerpo. La partida termina en `ventaja − 1500`, que es positivo, y no queda
+jugada del rival que pueda tocarlo. Morir no es perder automáticamente —en los
+logs hay veinte partidas ganadas por el que murió— justamente por esto.
+
+Así juega `rivaluno`, y hasta donde muestran los logs no gana de ninguna
+otra manera: en las veinte partidas que nos sacó muriéndose iba ganando por
+entre 1597 y 3154, y en las veinte tenía jugada legal disponible. No se
+tropezó: cobró.
+
+O sea que la partida no se decide en `remaining_moves == 0`, se decide en
+cuanto alguno saca 1500 de ventaja. Es una carrera a un margen, no a un
+marcador final. `game/closeout.py` tiene la regla, la evidencia y qué muertes
+son lo bastante seguras como para apuntarles; `training/arena.py` siempre lo
+modeló así (`play` corta con `game.dead`), aunque el bot recién lo aprendió.
 
 ## Muerte
 
 Una jugada es fatal si la cabeza termina fuera del tablero o sobre una celda
-ocupada por cualquiera de las dos serpientes.
+ocupada por cualquiera de las dos serpientes. El `#` es la excepción y la
+única: cobra 500 y deja a la serpiente donde está, así que **no sirve para
+cerrar una partida**.
 
 Queda una duda abierta: **no sabemos si el servidor permite seguir la propia
 cola**, es decir mover la cabeza a la celda que la cola libera en ese mismo
