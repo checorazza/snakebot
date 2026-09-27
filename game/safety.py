@@ -53,6 +53,11 @@ class SafetyContext:
     moves_left: int | None = None  # see `TurnState.moves_left`
     multiplier: int = FIRST_MULTIPLIER  # see `TurnState.multiplier`
     their_multiplier: int = FIRST_MULTIPLIER
+    # Our score minus theirs. Not about what is safe -- it is here because
+    # the match ends at a 1500-point margin (`game.closeout`), so it is
+    # the margin, not `moves_left`, that says how much game is left to
+    # play for. `game.search` prices the multiplier against it.
+    lead: int = 0  # see `TurnState.lead`
 
     @property
     def safe_moves(self) -> list[Direction]:
@@ -145,6 +150,7 @@ class SafetyContext:
             moves_left=state.moves_left,
             multiplier=state.multiplier,
             their_multiplier=state.their_multiplier,
+            lead=state.lead,
         )
 
 
