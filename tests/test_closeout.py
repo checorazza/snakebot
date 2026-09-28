@@ -14,6 +14,7 @@ from training.closer import (
     ClosingStrategy,
     blind_to_close_outs,
     closing,
+    unbounded_horizon,
     weighing_pickups,
 )
 
@@ -189,6 +190,12 @@ class ArenaOpponentsTest(unittest.TestCase):
     def test_the_factories_build_what_they_say(self):
         self.assertIsInstance(closing(GreedyStrategy)(), ClosingStrategy)
         self.assertIsInstance(weighing_pickups(0.0)(), TacticalStrategy)
+        self.assertIsInstance(unbounded_horizon(), TacticalStrategy)
+
+    def test_the_horizon_control_prices_against_the_whole_move_budget(self):
+        control = unbounded_horizon()
+
+        self.assertFalse(control._selector.food._search._bounded_horizon)
 
     def test_the_control_never_closes_a_game_out(self):
         state = _state(_board("  A  ", "  a  ", "  a  "), lead=100_000)
