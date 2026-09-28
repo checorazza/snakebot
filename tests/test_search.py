@@ -5,23 +5,30 @@ from game.board import Board
 from game.direction import Direction
 from game.safety import SafetyContext
 from game.search import (
+    AVERAGE_BITE_POINTS,
     DEATH_SCORE,
     KILL_SCORE,
+    MULTIPLIER_POINTS,
     Position,
     Search,
     _death_score,
     _doomed,
     _exits,
     _held_multiplier,
+    _moves_until_decided,
     _one_pickup,
     _pickup_value,
     _reach,
     _food_value,
+    _step_worth,
     _stepped,
     _their_reach,
     _their_replies,
 )
 from game.state import TurnState
+
+
+NEWLINE = chr(10)
 
 
 def _row(content: str, width: int = 15) -> str:
@@ -606,6 +613,115 @@ class _Recording(Search):
     def _value(self, position, direction, rounds=0):
         self.rounds.append(rounds)
         return super()._value(position, direction, rounds)
+
+
+def _open_board() -> Board:
+    """An open board with both heads and nothing else on it -- no food and
+    no pickups, so only what is passed in explicitly is priced."""
+    return Board.parse(NEWLINE.join([_row(""), _row(" A       B"), _row("")]))
+
+
+class DecidedHorizonTest(unittest.TestCase):
+    """The multiplier is worth the bites left *before the match is
+    decided*, which is not the move budget: a death ends the game and a
+    1500-point lead can force one, so the match ends at a margin
+    (`game.closeout`). Read from the thirteen matches logged on 26 Sep --
+    60 of our moves a game, 32 bites to their side against 6 to ours,
+    and one match reaching x15 with no points from food at all.
+    """
+
+    def _position(self, multiplier: int = 1, their: int = 1, lead: int = 0) -> Position:
+        state = TurnState(
+            game_id="g", turn_token="t", board=_open_board(),
+            side="A", score_1=0, score_2=0, remaining_moves=280,
+        )
+        return Position.from_context(SafetyContext.for_turn(state)).replacing(
+            multiplier=multiplier, their_multiplier=their, lead=lead
+        )
+
+    def test_the_match_is_decided_well_inside_the_move_budget(self):
+        position = self._position()
+
+        self.assertLess(_moves_until_decided(position, 1), position.moves_left)
+
+    def test_a_bigger_multiplier_reaches_the_margin_sooner(self):
+        position = self._position(multiplier=4)
+
+        self.assertLess(
+            _moves_until_decided(position, 4), _moves_until_decided(position, 1)
+        )
+
+    def test_a_lead_near_the_line_leaves_almost_no_match_to_multiply(self):
+        near = self._position(lead=1400)
+        level = self._position(lead=0)
+
+        self.assertLess(_moves_until_decided(near, 1), _moves_until_decided(level, 1))
+
+    def test_a_lead_past_the_line_leaves_none_of_it(self):
+        # Already won: nothing further gets multiplied, because there is
+        # no further. `bot.tactics.CloseOutStrategy` ends it before the
+        # search runs, so this is a boundary rather than a live case.
+        won = self._position(lead=5000)
+
+        self.assertEqual(_moves_until_decided(won, 1), 0.0)
+
+    def test_the_move_budget_is_still_a_ceiling(self):
+        state = TurnState(
+            game_id="g", turn_token="t", board=_open_board(),
+            side="A", score_1=0, score_2=0, remaining_moves=4,
+        )
+        position = Position.from_context(SafetyContext.for_turn(state))
+
+        self.assertEqual(_moves_until_decided(position, 1), position.moves_left)
+
+    def test_each_further_step_of_multiplier_is_worth_less_than_the_last(self):
+        # The whole of the change. Priced against the move budget a step
+        # was worth the same at x8 as at x1 -- a flat 4084 against a
+        # bite's 455 -- and the bot bought multiplier it never spent.
+        worth = [_step_worth(self._position(multiplier=m), 0, True) for m in (1, 2, 3, 5, 8)]
+
+        self.assertEqual(worth, sorted(worth, reverse=True))
+        self.assertLess(worth[-1], worth[0] / 10)
+
+    def test_the_control_prices_every_step_the_same(self):
+        worth = [_step_worth(self._position(multiplier=m), 0, False) for m in (1, 2, 3, 5, 8)]
+
+        for step in worth[1:]:
+            self.assertAlmostEqual(step, worth[0])
+
+    def test_a_bite_outweighs_a_pickup_once_we_hold_a_step_or_two(self):
+        # What the logs asked for: 6 bites to their 32 while we took more
+        # pickups than they did. A digit averages AVERAGE_BITE_POINTS
+        # times our multiplier.
+        for multiplier in (2, 3, 5, 8):
+            position = self._position(multiplier=multiplier)
+            pickup = _one_pickup(position, 0, 0.9, True)
+            bite = AVERAGE_BITE_POINTS * multiplier
+
+            self.assertLess(pickup, bite, f"x{multiplier}")
+
+    def test_the_first_pickup_is_still_worth_more_than_one_bite(self):
+        # Not an over-correction: at x1 a step really does multiply every
+        # bite of the match, and scoring pickups at nothing cost -2404
+        # points a game when it was tried (see `_multiplier_value`).
+        position = self._position(multiplier=1)
+
+        self.assertGreater(_one_pickup(position, 0, 0.9, True), AVERAGE_BITE_POINTS)
+
+    def test_taking_a_pickup_still_beats_standing_beside_it(self):
+        # The invariant the whole module is built around, now holding by
+        # construction rather than by the step being constant: the promise
+        # is the difference the step makes, and taking pays it undiscounted.
+        for multiplier in (1, 2, 3, 5, 8):
+            position = self._position(multiplier=multiplier)
+            took = position.replacing(multiplier=multiplier + 1)
+            realised = MULTIPLIER_POINTS + (
+                _held_multiplier(took) - _held_multiplier(position)
+            )
+
+            self.assertGreater(
+                realised, _one_pickup(position, 1, 0.9, True), f"x{multiplier}"
+            )
 
 
 class MultiplierTest(unittest.TestCase):

@@ -67,6 +67,7 @@ from dataclasses import dataclass, replace
 from game.bodies import Body, order_body
 from game.chain import DEFAULT_DECAY, best_chain
 from game.board import Board
+from game.closeout import DEATH_SWING
 from game.direction import Direction, step
 from game.safety import SafetyContext
 from game.walls import WALL_PENALTY, shrunk
@@ -97,9 +98,11 @@ Cell = tuple[int, int]
 # while the board still showed it 230 free cells on the move before.
 #
 # `_death_score` therefore charges the swing plus the rest of the match,
-# the same quantity `_remaining_food` prices a step of multiplier with.
-# `DEATH_SCORE` stays the floor it always was, for the places that have
-# no position to hand.
+# which is what `_remaining_food` measures -- over the whole move budget,
+# deliberately, and not over the shorter run the multiplier is priced
+# against (`_food_still_to_multiply`): the match a death forfeits is the
+# whole one, however early it was going to end. `DEATH_SCORE` stays the
+# floor it always was, for the places that have no position to hand.
 DEATH_SCORE = -1500.0
 KILL_SCORE = 1500.0
 
@@ -250,6 +253,13 @@ class Position:
     their_multiplier: int = FIRST_MULTIPLIER
     their_delay: int = 0  # turns the opponent is expected to keep stalling (`game.hesitation`)
     moves_left: int | None = None  # our moves left in the game; None for no horizon
+    # Our score minus theirs, as the turn started. Deliberately *not*
+    # updated ply by ply, even though the search already knows what every
+    # move scores: it is a fact about the match, and holding it still is
+    # what keeps `_held_multiplier` the same number on every leaf -- the
+    # property that stops the pickup term being a promise the bot can
+    # collect forever (see `TURNS_PER_BITE` above).
+    lead: int = 0  # see `TurnState.lead`
 
     @property
     def blocked(self) -> frozenset[Cell]:
@@ -287,6 +297,7 @@ class Position:
             their_multiplier=context.their_multiplier,
             their_delay=context.their_delay,
             moves_left=context.moves_left,
+            lead=context.lead,
         )
 
     def replacing(self, **changes) -> "Position":
@@ -325,6 +336,7 @@ class Search:
         pessimism: float = PESSIMISM,
         corridor_weight: float = CORRIDOR_WEIGHT,
         pickup_weight: float = PICKUP_WEIGHT,
+        bounded_horizon: bool = True,
         time_budget: float = TIME_BUDGET,
         max_rounds: int = MAX_ROUNDS,
     ):
@@ -335,6 +347,11 @@ class Search:
         self._pessimism = pessimism
         self._corridor_weight = corridor_weight
         self._pickup_weight = pickup_weight
+        # False prices the multiplier against the whole move budget, the
+        # way it was priced before the match started ending at a margin.
+        # Kept as the control for that measurement -- see
+        # docs/algoritmo.md and `training.closer`.
+        self._bounded_horizon = bounded_horizon
         self._time_budget = time_budget
         self._max_rounds = max_rounds
 
@@ -545,7 +562,8 @@ class Search:
         ahead = position.multiplier
         return (
             self._food_weight * _food_value(position, reach, theirs, self._food_decay)
-            + self._pickup_weight * _multiplier_value(position, reach, theirs, self._food_decay)
+            + self._pickup_weight
+            * _multiplier_value(position, reach, theirs, self._food_decay, self._bounded_horizon)
             + self._territory_weight * _territory(reach, theirs) / cells * ahead
             + self._space_weight * _room(reach, fines) / cells * ahead
         )
@@ -740,6 +758,7 @@ def _multiplier_value(
     reach: dict[Cell, int],
     theirs: dict[Cell, int] | None,
     decay: float,
+    bounded: bool = True,
 ) -> float:
     """What the multiplier is worth here: the steps we already hold over
     the opponent, plus the best pickup still on the board.
@@ -762,17 +781,19 @@ def _multiplier_value(
     for the twenty bites still to come. The multiplier is worth having
     even while losing.
     """
-    return _held_multiplier(position) + _pickup_value(position, reach, theirs, decay)
+    return _held_multiplier(position, bounded) + _pickup_value(
+        position, reach, theirs, decay, bounded
+    )
 
 
-def _held_multiplier(position: Position) -> float:
+def _held_multiplier(position: Position, bounded: bool = True) -> float:
     """The steps we hold, less the steps they hold, each worth every digit
     there is still time to eat.
 
     Being on every leaf is the point. It is the same number for every move
     that doesn't take a pickup, so it changes no ordinary decision -- but
-    the move that *does* take one raises it by a full step, which is what
-    stops the approach term below being a promise the bot can collect
+    the move that *does* take one raises it by a step's worth, which is
+    what stops the approach term below being a promise the bot can collect
     forever without ever cashing it.
 
     Their steps are subtracted because the multiplier, unlike the digit
@@ -781,8 +802,42 @@ def _held_multiplier(position: Position) -> float:
     when they take one -- which is what made netting their *food* run a
     disaster (see `_food_value`).
     """
-    steps = position.multiplier - position.their_multiplier
-    return steps * _remaining_food(position, 0)
+    return _worth_of(position, position.multiplier, 0, bounded)
+
+
+def _worth_of(position: Position, multiplier: int, steps: int, bounded: bool) -> float:
+    """What holding `multiplier` against theirs is worth, `steps` from now.
+
+    Split out from `_held_multiplier` because the pickup term needs the
+    same number one step higher up, and the *difference* between the two
+    is what a pickup actually pays (see `_step_worth`).
+    """
+    held = multiplier - position.their_multiplier
+    return held * _food_still_to_multiply(position, multiplier, steps, bounded)
+
+
+def _step_worth(position: Position, steps: int, bounded: bool) -> float:
+    """What one more step of multiplier adds, taken `steps` from now.
+
+    Not the same thing as one step's worth of bites, and the difference is
+    the whole of this change. When the match ran to `remaining_moves == 0`
+    the multiplier was linear in exactly the way the note on
+    `TURNS_PER_BITE` describes: x2 to x3 added one more copy of every
+    future bite, the same as x1 to x2, and how high the multiplier already
+    stood did not enter into it.
+
+    It ends at a 1500-point margin instead (`game.closeout`), and that
+    makes the steps diminish, because a bigger multiplier reaches the
+    margin sooner and so has fewer bites left to multiply. Asking for the
+    difference rather than for a step's face value is what keeps the
+    "taking beats waiting" invariant true by construction: taking the
+    pickup now pays exactly this, undiscounted, so the discounted promise
+    of standing beside it is always smaller.
+    """
+    stepped = after_pickup(position.multiplier)
+    return _worth_of(position, stepped, steps, bounded) - _worth_of(
+        position, position.multiplier, steps, bounded
+    )
 
 
 def _pickup_value(
@@ -790,6 +845,7 @@ def _pickup_value(
     reach: dict[Cell, int],
     theirs: dict[Cell, int] | None,
     decay: float,
+    bounded: bool = True,
 ) -> float:
     """The best pickup still going to be there when we arrive, discounted
     by how far off it is.
@@ -811,7 +867,11 @@ def _pickup_value(
     ours = [(cell, reach[cell]) for cell in position.pickups if cell in reach]
     claimed = _claimed_by_them(ours, theirs)
     return max(
-        (_one_pickup(position, steps, decay) for cell, steps in ours if cell != claimed),
+        (
+            _one_pickup(position, steps, decay, bounded)
+            for cell, steps in ours
+            if cell != claimed
+        ),
         default=0.0,
     )
 
@@ -831,15 +891,74 @@ def _claimed_by_them(ours: list[tuple[Cell, int]], theirs: dict[Cell, int] | Non
     return min(losing)[1] if losing else None
 
 
-def _one_pickup(position: Position, steps: int, decay: float) -> float:
-    return (MULTIPLIER_POINTS + _remaining_food(position, steps)) * decay ** steps
+def _one_pickup(position: Position, steps: int, decay: float, bounded: bool = True) -> float:
+    return (MULTIPLIER_POINTS + _step_worth(position, steps, bounded)) * decay ** steps
+
+
+def _food_still_to_multiply(
+    position: Position, multiplier: int, steps: int, bounded: bool
+) -> float:
+    """What a step of multiplier gets to multiply: the bites left before
+    the match is decided, at the average face value of one.
+
+    `_remaining_food` answers the same question against the move budget,
+    and that was the right horizon while the match ran to
+    `remaining_moves == 0`. It doesn't. The match ends the moment either
+    side leads by more than `DEATH_SWING` (`game.closeout`), which at the
+    rate either side scores is a long way short of 150 moves -- across the
+    thirteen matches logged on 26 Sep it was 60 of our moves, and 32 bites
+    to their side against 6 to ours.
+
+    That mattered because the old horizon made a pickup worth about nine
+    times a bite at x1 and three times at x3, and the bot bought
+    multiplier it never got to spend: one logged match reached x15 with
+    **zero** points from food. `moves_left` was promising 6.5 more bites
+    where the margin allowed two.
+
+    Bounded by both sides, because either can end it, and by
+    `moves_left`, which is still a ceiling.
+    """
+    if position.moves_left is None:
+        return 0.0
+    horizon = position.moves_left if not bounded else _moves_until_decided(position, multiplier)
+    return max(0, horizon - steps) / TURNS_PER_BITE * AVERAGE_BITE_POINTS
+
+
+def _moves_until_decided(position: Position, multiplier: int) -> float:
+    """How many of our own moves the match has left before someone's lead
+    passes `DEATH_SWING` and ends it.
+
+    Both sides' scoring rates are the one in the note on
+    `TURNS_PER_BITE` -- a bite of `AVERAGE_BITE_POINTS` every
+    `TURNS_PER_BITE` moves -- times their multiplier. That rate is what
+    the bot *should* manage rather than what it currently does (once every
+    131 moves in the Sep 26 logs); using the broken rate would price the
+    term to keep it broken.
+    """
+    ours = _moves_to_swing(DEATH_SWING + 1 - position.lead, multiplier)
+    theirs = _moves_to_swing(DEATH_SWING + 1 + position.lead, position.their_multiplier)
+    return min(position.moves_left, ours, theirs)
+
+
+def _moves_to_swing(points_needed: float, multiplier: int) -> float:
+    """How long a side needs to score `points_needed`. Zero when they are
+    already there: the match is over and nothing further gets multiplied."""
+    if points_needed <= 0:
+        return 0.0
+    return points_needed * TURNS_PER_BITE / (AVERAGE_BITE_POINTS * multiplier)
 
 
 def _remaining_food(position: Position, steps: int) -> float:
-    """What one step of multiplier pays: every digit there is still time to
-    eat after `steps` moves, at the average face value of a bite. Zero once
-    the game is too short to eat again, which is when a pickup really is
-    worth only its 50."""
+    """Every digit there is still time to eat after `steps` moves, at the
+    average face value of a bite.
+
+    What is left of the *match*, over the move budget -- which is what
+    `_death_score` wants, and the only caller left. Dying forfeits the
+    whole match, and that does not get cheaper because the match is going
+    to end at a margin rather than run the budget out. The multiplier
+    terms want the other question and ask
+    `_food_still_to_multiply` instead.
+    """
     if position.moves_left is None:
         return 0.0
     left = max(0, position.moves_left - steps)
