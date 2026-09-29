@@ -75,7 +75,12 @@ from game.sequence import (
 from game.state import TurnState
 from game.walls import MAX_WALL, WALL_PENALTY, shrunk
 from training.camper import CamperStrategy, make_dawdler, make_farmer, make_hoverer
-from training.closer import blind_to_close_outs, closing, weighing_pickups
+from training.closer import (
+    blind_to_close_outs,
+    closing,
+    unbounded_horizon,
+    weighing_pickups,
+)
 
 # Each dimension is drawn independently per match, so games are played on
 # tall boards, wide boards and square ones in the proportions the real
@@ -119,6 +124,7 @@ STRATEGIES = {
     "greedy-closer": closing(GreedyStrategy),
     "farmer-closer": closing(make_farmer),
     "tactical-closer": closing(blind_to_close_outs),
+    "unbounded": unbounded_horizon,
     "pickups-half": weighing_pickups(0.69),
     "pickups-none": weighing_pickups(0.0),
 }

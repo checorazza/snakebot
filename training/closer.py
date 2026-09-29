@@ -58,6 +58,17 @@ def blind_to_close_outs() -> TacticalStrategy:
     return TacticalStrategy(StrategySelector(close_out_cushion=UNREACHABLE_CUSHION))
 
 
+def unbounded_horizon() -> TacticalStrategy:
+    """The live bot pricing the multiplier against the whole move budget.
+
+    The control for the horizon change: identical code, same close-out,
+    blind only to the fact that the match ends at a 1500-point margin and
+    so has far fewer bites left than `moves_left` suggests. See
+    `game.search._food_still_to_multiply`.
+    """
+    return TacticalStrategy(StrategySelector(search=Search(bounded_horizon=False)))
+
+
 def weighing_pickups(weight: float) -> Callable[[], TacticalStrategy]:
     """The live bot with `game.search`'s pickup term at `weight`.
 
