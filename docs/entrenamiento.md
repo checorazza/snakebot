@@ -74,10 +74,17 @@ A eso se le suman las que miden la regla de cierre
   otras, más el hábito de `rivaluno`. Medir la regla sólo contra rivales
   que no la tienen mide la mitad: las partidas que cerramos nosotros y nunca
   las que nos cierran a nosotros.
+- `unbounded` — **el control del horizonte**: el bot tasando el multiplicador
+  contra `moves_left` en vez de contra lo que queda de partida antes de que
+  alguien la cierre (ver
+  [algoritmo.md](algoritmo.md#cuántas-mordidas-quedan-de-verdad)). Ya cierra,
+  como cualquier `tactical`, así que envolverlo en `closing` no agrega nada —
+  se probó como `unbounded-closer` y midió lo mismo (68,0% contra 67,0%), que
+  es exactamente lo que tenía que pasar. `closing` sirve para los rivales que
+  *no* cierran solos: `greedy`, `farmer`.
 - `pickups-half`, `pickups-none` — el bot con el término de multiplicador a
-  la mitad y apagado, para la pregunta que abren los logs nuevos: contra un
-  rival que termina la partida temprano, un multiplicador se paga sobre
-  mordidas que ya no van a pasar.
+  la mitad y apagado. Quedan para barrer el peso, que sigue sin barrerse
+  contra un rival que cierra.
 
 Salida:
 

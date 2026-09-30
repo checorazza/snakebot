@@ -374,11 +374,17 @@ mordiscos y 42 muertes. El dígito que hay que correr es el de adelante.
 
 Un `X` paga 50 y sube un escalón el multiplicador, que multiplica comida y
 nada más. Los 50 son la parte que no importa: lo que vale un escalón es **cada
-dígito que todavía queda por comer, cobrado una vez más**. Así se tasa:
+dígito que todavía queda por comer, cobrado una vez más**. Así se tasaba:
 
 ```
 escalón = moves_left / TURNS_PER_BITE * AVERAGE_BITE_POINTS
 ```
+
+Hoy el horizonte no es `moves_left` sino hasta dónde llega la partida antes de
+que alguien la cierre — ver [Cuántas mordidas quedan de
+verdad](#cuántas-mordidas-quedan-de-verdad) más abajo, que es el cambio más
+grande que tuvo este término. El resto de esta sección sigue valiendo tal cual;
+lo único que cambió es qué número se pone en el numerador.
 
 `TURNS_PER_BITE = 15.0` y `AVERAGE_BITE_POINTS = 430.0` salen del arena: a qué
 ritmo come el bot y cuánto paga la mordida promedio. Con 200 jugadas por
@@ -490,6 +496,141 @@ La diferencia no es un error de medición, es la regla nueva: desde que un
 tercio de las jugadas se va en pickups, entre mordida y mordida pasa la mitad
 más de tiempo. Con 15,0 el término prometía un 45% más de mordidas futuras de
 las que hay.
+
+#### Cuántas mordidas quedan de verdad
+
+`moves_left` dejó de ser el horizonte el día que la partida empezó a
+terminarse en un margen de 1500 puntos y no en `remaining_moves == 0` (ver
+[Cerrar la partida](#cerrar-la-partida)). Un escalón de multiplicador se cobra
+sobre las mordidas que vienen **después**, y si la partida se termina a las 60
+jugadas no hay 150 por delante que multiplicar.
+
+Las 13 partidas registradas el 26/09 —doce de ellas cerradas por el rival, ya
+lo hacen `rivaluno` *y* `rivaldos`— lo dicen sin ambigüedad:
+
+| | Nosotros | Ellos |
+| --- | --- | --- |
+| Mordidas | **6** | **32** |
+| Puntos de comida | 4.500 | **32.600** |
+| Pickups | **75** | 62 |
+| Puntos de pickup | 3.750 | 3.100 |
+
+785 jugadas propias, 60 por partida. **Tomamos más pickups que ellos y
+comimos una quinta parte de los dígitos.** En 8 de las 13 el bot no sacó un
+solo punto de comida, y una de ellas llegó a **x15 con cero puntos de
+comida**: quince veces nada. Y nuestra ventaja no pasó de 1500 ni una vez
+—máximo 753—, así que la regla de cierre nunca tuvo nada que cobrar.
+
+La causa es aritmética. Con `moves_left = 140` el término tasaba un `X` encima
+en 4.084 puntos, **el mismo número a x1 que a x8**, contra una mordida que paga
+455 a x1. A x8 la mordida paga 3.640 y el pickup seguía valiendo más. Con esos
+precios el bot hace exactamente lo que hizo.
+
+Lo que la regla nueva rompió es la premisa que
+[`game/search.py`](../game/search.py) tenía escrita con todas las letras: que
+un escalón vale lo mismo desde cualquier altura, porque el multiplicador es
+lineal y lo único que importa es cuánta partida queda. Sigue siendo lineal. Lo
+que ya no es cierto es que la partida que queda no dependa del multiplicador:
+**cuanto más alto, antes se llega a los 1500 y menos mordidas quedan para
+multiplicar.** Los escalones se vuelven decrecientes.
+
+`_moves_until_decided` es esa cuenta. A la tasa del propio término —una mordida
+de `AVERAGE_BITE_POINTS` cada `TURNS_PER_BITE` jugadas, por el multiplicador de
+cada lado— cuánto tarda cada uno en sacar los 1500 que faltan, y se toma el
+menor de los dos (cualquiera puede terminarla) contra `moves_left`, que sigue
+siendo techo. Al empezar la partida da 72 jugadas y no 150; a x5 da 14.
+
+Los precios quedan así, todos en las unidades que suma `_terms` —o sea con
+`PICKUP_WEIGHT` ya aplicado—, sobre un tablero abierto, empatados y con 140
+jugadas por delante. "Pickup encima" es un `X` a cero pasos, sin descontar:
+
+| Multiplicador | Horizonte | Escalón | Pickup encima | Mordida | Pickup, antes |
+| --- | --- | --- | --- | --- | --- |
+| x1 | 71,9 | 1031 | 1100 | 455 | 4084 |
+| x2 | 36,0 | 344 | 412 | 910 | 4084 |
+| x3 | 24,0 | 172 | 241 | 1365 | 4084 |
+| x5 | 14,4 | 69 | 137 | 2275 | 4084 |
+| x8 | 9,0 | 29 | 97 | 3640 | 4084 |
+
+El primer pickup sigue valiendo más que una mordida, y tiene que ser así: a x1
+un escalón multiplica toda la partida, y tasar los pickups en cero ya se midió
+una vez y costó 2.404 puntos por partida. Del segundo en adelante gana el
+dígito, cada vez por más.
+
+Dos cosas que se cuidaron, porque son las dos formas de arruinar esto:
+
+- **La promesa es la diferencia, no el valor.** `_pickup_value` promete
+  `50 + (lo que valdría un escalón más − lo que vale el que tenemos)`, no
+  `50 + un escalón`. Si prometiera el valor absoluto, a x5 pararse al lado
+  valdría **más del triple** que tomarlo, y el bot volvería a dar vueltas
+  alrededor de un `X` sin tocarlo — la piedra con la que este archivo ya
+  tropezó tres veces.
+  Tomándolo se cobra exactamente la promesa sin descontar, así que tomar
+  siempre gana, y ahora **por construcción** y no porque el escalón sea
+  constante.
+- **`_death_score` no usa este horizonte.** Sigue con `moves_left`. Morir no
+  cuesta "las mordidas que faltaban" sino la partida entera, y eso no se
+  achica porque la partida termine antes; acortarlo ahí sería abaratar la
+  muerte, que es justo lo que costó 58 muertes cada 300 partidas la última vez
+  ([Lo que cuesta morir](#lo-que-cuesta-morir-y-por-qué-no-son-1500)).
+
+El `lead` viaja en `Position` pero **no se actualiza ply a ply**, aunque la
+búsqueda sabe perfectamente lo que paga cada jugada. Es a propósito: es un dato
+de la partida, y mantenerlo quieto es lo que deja a `_held_multiplier` valiendo
+el mismo número en todas las hojas, que es la propiedad que sostiene el punto
+anterior.
+
+##### Lo que midió
+
+Control: **el mismo bot tasando contra `moves_left`** (`unbounded`), mismo
+código, mismo cierre, ciego nada más que a esto.
+
+| Rival | Partidas | Victorias | Margen | Comida | Pickups |
+| --- | --- | --- | --- | --- | --- |
+| `unbounded`, semilla 1000 | 100 | **67,0%** | +298 | **2,4 vs 1,2** | 4,0 vs 5,3 |
+| `unbounded`, semilla 2000 | 100 | **60,0%** | +11 | **2,5 vs 1,4** | 3,6 vs 5,3 |
+| `unbounded`, semilla 3000 | 100 | **61,0%** | +51 | **2,4 vs 1,4** | 3,6 vs 5,2 |
+| **promedio** | 300 | **62,7%** | +120 | 2,4 vs 1,3 | 3,7 vs 5,3 |
+
+Las columnas que importan son las dos últimas, y son iguales en las tres
+semillas: comemos **casi el doble de dígitos** y tomamos **menos** pickups que
+el control. Es el cambio de conducta que pedían los logs, y las victorias lo
+siguen en las tres, sin una excepción.
+
+El margen no dice gran cosa acá (+298, +11, +51) y es esperable: desde la regla
+de cierre las victorias se cobran por poco y el margen dejó de ser la métrica
+menos ruidosa que era. Las victorias son la métrica.
+
+Una corrida previa de 12 partidas midió 75,0%, ocho puntos más que la de 100 de
+la misma semilla. Queda anotada como recordatorio: doce partidas tienen un
+error estándar de catorce puntos.
+
+Y sobre los 784 turnos reales del 26/09, replayeados uno por uno: el bot nuevo
+se acerca al dígito comestible el **69,8%** de las veces contra el 60,2% del
+viejo, y se acerca a un pickup el 82,9% contra el 94,0%.
+
+El costo por turno no se movió: 68,4 ms de promedio contra 69,0 ms del control
+sobre esos mismos turnos.
+
+##### Y que no rompió nada
+
+El riesgo de este cambio es abaratar los pickups de más, que ya se midió una
+vez y costó 2.404 puntos por partida. `farmer` es el rival que los disputa, así
+que es ahí donde se vería:
+
+| Rival | Partidas | Victorias | Margen | Comida | Pickups |
+| --- | --- | --- | --- | --- | --- |
+| `farmer`, semilla 1000 | 60 | **100%** | +1089 | 2,7 vs 1,0 | 4,6 vs 5,9 |
+| `greedy`, semilla 1000 | 60 | 98,3% | +865 | 2,6 vs 2,7 | 2,9 vs 0,3 |
+
+60-0 contra `farmer` **tomando menos pickups que él** (4,6 contra 5,9), que es
+la prueba que había que pasar: el bot le cede pickups y le gana igual, porque
+llega antes a los 1500. Contra `greedy` queda donde estaba.
+
+Los márgenes de estas dos filas no son comparables con los de las mismas
+partidas en [Dónde está el bot hoy](#dónde-está-el-bot-hoy) (+29869, +19889):
+ésos se midieron antes de la regla de cierre, con partidas que llegaban al
+final. Ahora se cobran a `ventaja − 1500` y son chicos por definición.
 
 ### Los dígitos ajenos son paredes
 
