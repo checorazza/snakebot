@@ -37,6 +37,26 @@ class BotConfig:
         return cls(token=token, our_usernames=_parse_usernames(os.getenv("OUR_USERNAMES")))
 
 
+@dataclass(frozen=True)
+class LaunchOptions:
+    """What the home screen was asked for, on the way to `main._connect`.
+
+    Separate from `BotConfig` because it is answers to questions, not
+    settings read from the environment: nothing here has a `.env` key and
+    nothing here survives the run. It lives in this module rather than in
+    `gui` so that `main` and the window can both name the same type
+    without importing each other, and so it can be tested without a
+    display.
+    """
+
+    # Whether to open the live board window alongside the terminal.
+    show_live_window: bool = True
+    # Whether to end a match on purpose once the lead is past what dying
+    # costs. On is the measured default; off plays every match out to the
+    # last move. See `game.closeout` and `bot.tactics.CloseOutStrategy`.
+    close_out: bool = True
+
+
 def _parse_usernames(raw: str | None) -> frozenset[str]:
     if not raw:
         return frozenset(DEFAULT_OUR_USERNAMES)

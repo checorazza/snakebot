@@ -1,7 +1,7 @@
 import unittest
 from unittest import mock
 
-from config import BotConfig, DEFAULT_OUR_USERNAMES, DEFAULT_SERVER_URI
+from config import BotConfig, DEFAULT_OUR_USERNAMES, DEFAULT_SERVER_URI, LaunchOptions
 
 
 class BotConfigTest(unittest.TestCase):
@@ -50,6 +50,23 @@ class BotConfigTest(unittest.TestCase):
         ):
             config = BotConfig.load(["main.py"])
         self.assertEqual(config.our_usernames, frozenset(DEFAULT_OUR_USERNAMES))
+
+
+class LaunchOptionsTest(unittest.TestCase):
+    """What the home screen answers with. Defaults matter: they are what a
+    display-less run gets, since there is no checkbox to read."""
+
+    def test_defaults_are_the_shipped_behaviour(self):
+        options = LaunchOptions()
+
+        self.assertTrue(options.show_live_window)
+        self.assertTrue(options.close_out)
+
+    def test_either_answer_can_be_given(self):
+        options = LaunchOptions(show_live_window=False, close_out=False)
+
+        self.assertFalse(options.show_live_window)
+        self.assertFalse(options.close_out)
 
 
 if __name__ == "__main__":
