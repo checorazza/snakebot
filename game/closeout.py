@@ -71,22 +71,36 @@ def wins_by_ending_now(lead: int, cushion: int = DEFAULT_CUSHION) -> bool:
 def fatal_move(context: SafetyContext) -> Direction | None:
     """A move that is certain to kill us, or None if somehow none is.
 
-    "Certain" is doing work here, because two of the ways to die are
-    less certain than they look:
+    **Turn around and run into our own body.** Reversing is how a match
+    gets ended here: the cell behind the head is our own neck, it is
+    always there -- a body is contiguous, so the cell after the head
+    touches it -- and it is occupied by definition, which is the whole of
+    the rule that kills. Nothing about it depends on where on the board we
+    are standing or on what the opponent is doing.
 
-    * A `#` is **not** one of them. Butting into the wall costs 500 and
-      leaves the snake standing where it was (`game.walls`) -- the one
-      hazard that does not kill -- so it cannot end anything.
-    * Our own tail is not one either, or at least not provably: whether
-      the server lets a head follow the cell a tail is vacating is the
-      open question `docs/reglas-del-juego.md` flags, and nothing in
-      17,861 logged opportunities settles it. A close-out that turns out
-      to be legal is a wasted move at the exact moment the game was won.
+    The other three ways of dying are each worse for their own reason, and
+    are kept only as fallbacks for a head with no body behind it:
 
-    That leaves a preference order rather than a free choice: off the
-    board first, since leaving it is the rule's own first clause and has
-    no open questions attached; then the opponent's body; then our own,
-    tail last.
+    * **Our own tail tip** is the one cell of our body that might not
+      kill. Whether the server lets a head follow the cell a tail vacates
+      on that same move is the open question `docs/reglas-del-juego.md`
+      flags, and nothing in 17,861 logged opportunities settles it. So it
+      goes last: a close-out that turns out to be legal is a move thrown
+      away at the exact moment the match was won. This is why aiming at
+      "the tail" has to mean the neck -- same body, and only one of the
+      two is certain.
+    * **Off the board** is certain too, and is what this preferred before,
+      but it is only on offer standing on an edge.
+    * **Their body** is certain and needs them next to us.
+    * A **`#` is not a way to die at all**: butting the wall costs 500 and
+      leaves the snake standing where it was (`game.walls`), the one
+      hazard here that does not kill, so it can never end anything.
+
+    The logs cannot referee the order. The `game_over` board shows the
+    dead snake's head exactly where the previous turn left it, so not one
+    of the 40 recorded deaths says which cell was stepped onto. What this
+    rests on is the rule as `docs/reglas-del-juego.md` states it and as
+    `training.arena` enforces it: a head onto an occupied cell dies.
     """
     head = context.me.head
     board, walls = context.board, context.walls
@@ -110,11 +124,11 @@ def _certainty(
     mine_without_tail: frozenset[tuple[int, int]],
 ) -> int:
     """Lower is a surer death -- see `fatal_move` for the order."""
-    if not board.in_bounds(*cell):
-        return 0
-    if cell in theirs:
-        return 1
     if cell in mine_without_tail:
+        return 0  # our own neck: turn around. Always there, always fatal
+    if not board.in_bounds(*cell):
+        return 1
+    if cell in theirs:
         return 2
     return 3  # our own tail, the cell whose rule nobody has pinned down
 
