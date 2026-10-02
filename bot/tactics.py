@@ -83,11 +83,17 @@ class CloseOutStrategy(Strategy):
     result that is already final.
     """
 
-    def __init__(self, cushion: int = DEFAULT_CUSHION):
+    def __init__(self, cushion: int = DEFAULT_CUSHION, enabled: bool = True):
         self.cushion = cushion
+        # Off means the match is played out to the last move however far
+        # ahead we are. It is a real way to play and not a debug switch:
+        # the lead keeps growing instead of being cashed at `lead - 1500`,
+        # so the margin ends up much larger and the win much less certain.
+        # Chosen on the home screen, and `training.closer` measures it.
+        self.enabled = enabled
 
     def applies(self, state: TurnState) -> bool:
-        return wins_by_ending_now(state.lead, self.cushion)
+        return self.enabled and wins_by_ending_now(state.lead, self.cushion)
 
     def choose_move(self, state: TurnState, analysis: GameAnalysis) -> Direction:
         context = SafetyContext.for_turn(state)
@@ -284,6 +290,8 @@ class StrategySelector:
        longer needs playing (`game.closeout`). It is the one tier that
        reads the scoreboard rather than the board, which is why the
        priority entries take the `TurnState` as well as the analysis.
+       `close_out=False` switches the tier off and the match is played
+       out to the last move instead -- the choice the home screen offers.
     1. `EscapeStrategy`, whenever `analysis.immediate_danger` or
        `analysis.i_am_trappable` -- this check runs first and returns
        immediately, so nothing below it can ever override escape,
@@ -340,13 +348,14 @@ class StrategySelector:
         aggressive_threshold: float = DEFAULT_AGGRESSIVE_THRESHOLD,
         food_threshold: float = DEFAULT_FOOD_THRESHOLD,
         close_out_cushion: int = DEFAULT_CUSHION,
+        close_out: bool = True,
         search: Search | None = None,
     ):
         self.attack_threshold = attack_threshold
         self.aggressive_threshold = aggressive_threshold
         self.food_threshold = food_threshold
 
-        self.close_out = CloseOutStrategy(cushion=close_out_cushion)
+        self.close_out = CloseOutStrategy(cushion=close_out_cushion, enabled=close_out)
         self.escape = EscapeStrategy()
         self.attack = AttackStrategy()
         self.aggressive = AggressiveStrategy()
