@@ -13,10 +13,11 @@ import threading
 
 from bot.matchmaking import ChallengePolicy
 from bot.snake_bot import SnakeBot
-from bot.tactics import TacticalStrategy
+from bot.tactics import StrategySelector, TacticalStrategy
 from client.protocol import Event
 from client.websocket_client import WebSocketClient
-from config import BotConfig
+from config import BotConfig, LaunchOptions
+from game.closeout import DEATH_SWING
 from gui.scoreboard import Scoreboard
 from history.game_history import GameHistory
 
@@ -44,7 +45,8 @@ def main() -> None:
     if config is None:
         print("no auth token found: pass it as `python main.py <TOKEN>` or set BOT_TOKEN in a .env file")
         return
-    _connect(config, scoreboard, window=_try_open_live_window())
+    # Nothing to choose between without a display, so the defaults stand.
+    _connect(config, scoreboard, LaunchOptions(), window=_try_open_live_window())
 
 
 def _try_open_home_window(config: BotConfig | None, scoreboard: Scoreboard):
@@ -53,9 +55,9 @@ def _try_open_home_window(config: BotConfig | None, scoreboard: Scoreboard):
     else:
         status_text = "No token found. Set BOT_TOKEN in a .env file."
 
-    def on_connect(gui_enabled: bool) -> None:
-        window = _try_open_live_window() if gui_enabled else None
-        _connect(config, scoreboard, window=window)
+    def on_connect(options: LaunchOptions) -> None:
+        window = _try_open_live_window() if options.show_live_window else None
+        _connect(config, scoreboard, options, window=window)
 
     def on_replay() -> None:
         from gui.log_picker import LogPicker
@@ -74,12 +76,15 @@ def _try_open_home_window(config: BotConfig | None, scoreboard: Scoreboard):
         return None
 
 
-def _connect(config: BotConfig, scoreboard: Scoreboard, window) -> None:
+def _connect(
+    config: BotConfig, scoreboard: Scoreboard, options: LaunchOptions, window
+) -> None:
     history = GameHistory(our_usernames=config.our_usernames)
     challenges = ChallengePolicy.from_env()
     _announce(challenges)
+    _announce_close_out(options)
     bot = SnakeBot(
-        strategy=TacticalStrategy(),
+        strategy=TacticalStrategy(StrategySelector(close_out=options.close_out)),
         history=history,
         on_update=_status_reporter(window, scoreboard, config.our_usernames),
         challenges=challenges,
@@ -112,6 +117,21 @@ def _announce(challenges: ChallengePolicy) -> None:
         ", ".join(sorted(challenges.allowed)) or "(anyone)",
         ", ".join(sorted(challenges.blocked)) or "(nobody)",
     )
+
+
+def _announce_close_out(options: LaunchOptions) -> None:
+    """Say which way the close-out was left, every run.
+
+    Both readings of a quiet start are bad. On, a bot that turns into its
+    own body the moment it is 1500 ahead looks like a crash rather than a
+    win being collected. Off, the bot passes up leads it could have banked
+    and there is nothing on screen to say it was asked to. See
+    `game.closeout`.
+    """
+    if options.close_out:
+        logger.info("close-out on - a lead over %d ends the match", DEATH_SWING)
+    else:
+        logger.info("close-out off - every match is played out to the last move")
 
 
 def _status_reporter(window, scoreboard: Scoreboard, our_usernames: frozenset[str]):

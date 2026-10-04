@@ -1,3 +1,4 @@
+import contextlib
 import io
 import logging
 import os
@@ -6,6 +7,7 @@ from unittest import mock
 
 import main
 from client.protocol import Event
+from config import BotConfig, LaunchOptions
 from gui.scoreboard import CLEAR_TO_END_OF_SCREEN, CURSOR_UP, Scoreboard
 
 ERASE_ONE = CURSOR_UP.format(1) + CLEAR_TO_END_OF_SCREEN
@@ -78,6 +80,52 @@ class StatusReporterTest(unittest.TestCase):
             ),
             self.stream.getvalue(),
         )
+
+
+class CloseOutWiringTest(unittest.TestCase):
+    """The home screen's checkbox has to reach the strategy that plays.
+    Everything between them is wiring, and wiring is exactly what silently
+    stops connecting."""
+
+    def _strategy_for(self, options: LaunchOptions):
+        patches = (
+            mock.patch.object(main, "WebSocketClient"),
+            mock.patch.object(main.asyncio, "run"),
+            mock.patch.object(main, "GameHistory"),
+            mock.patch.object(main.ChallengePolicy, "from_env"),
+            mock.patch.object(main, "SnakeBot"),
+        )
+        with contextlib.ExitStack() as stack:
+            client, _run, _history, _policy, bot = [
+                stack.enter_context(patch) for patch in patches
+            ]
+            client.return_value = mock.Mock()
+            main._connect(BotConfig(token="t"), mock.Mock(), options, window=None)
+        return bot.call_args.kwargs["strategy"]
+
+    def test_the_checkbox_ticked_gives_a_bot_that_closes_out(self):
+        strategy = self._strategy_for(LaunchOptions(close_out=True))
+
+        self.assertTrue(strategy._selector.close_out.enabled)
+
+    def test_the_checkbox_cleared_gives_a_bot_that_does_not(self):
+        strategy = self._strategy_for(LaunchOptions(close_out=False))
+
+        self.assertFalse(strategy._selector.close_out.enabled)
+
+    def test_a_run_without_a_display_keeps_the_default(self):
+        strategy = self._strategy_for(LaunchOptions())
+
+        self.assertTrue(strategy._selector.close_out.enabled)
+
+    def test_which_way_it_was_left_is_announced_either_way(self):
+        with self.assertLogs("main", level="INFO") as on:
+            main._announce_close_out(LaunchOptions(close_out=True))
+        with self.assertLogs("main", level="INFO") as off:
+            main._announce_close_out(LaunchOptions(close_out=False))
+
+        self.assertIn("close-out on", on.records[0].getMessage())
+        self.assertIn("close-out off", off.records[0].getMessage())
 
 
 if __name__ == "__main__":
