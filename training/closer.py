@@ -23,10 +23,6 @@ from game.safety import SafetyContext
 from game.search import Search
 from game.state import TurnState
 
-# A cushion no lead in a 300-move game can reach, which is how the
-# control switches the rule off without touching the code path.
-UNREACHABLE_CUSHION = 10**9
-
 
 class ClosingStrategy(Strategy):
     """`inner`, plus the one habit: end the match as soon as the lead is
@@ -54,8 +50,14 @@ def closing(make_inner: Callable[[], Strategy]) -> Callable[[], ClosingStrategy]
 
 def blind_to_close_outs() -> TacticalStrategy:
     """The live bot with the close-out switched off -- identical code,
-    identical depth, blind to this one rule and nothing else."""
-    return TacticalStrategy(StrategySelector(close_out_cushion=UNREACHABLE_CUSHION))
+    identical depth, blind to this one rule and nothing else.
+
+    The same switch the home screen's checkbox throws, so this control is
+    literally one of the two ways the bot ships rather than a rig built for
+    measuring. It used to be an unreachable `close_out_cushion`, which
+    behaved the same and said less.
+    """
+    return TacticalStrategy(StrategySelector(close_out=False))
 
 
 def unbounded_horizon() -> TacticalStrategy:
