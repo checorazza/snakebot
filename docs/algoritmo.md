@@ -75,16 +75,49 @@ La última fila es la que obliga: la regla no es sólo una oportunidad, es una
 defensa. En 51 de nuestras 173 victorias el rival cruzó los 1500 antes que
 nosotros y no lo cobró. El día que lo cobren, esas 51 son derrotas.
 
-Qué muerte elegir no es indistinto, y `game/closeout.py` tiene el orden: el
-`#` no sirve (cobra 500 y deja la serpiente donde está, no mata), y la propia
-cola tampoco, porque si el servidor permite seguirla —la duda que
-[reglas-del-juego.md](reglas-del-juego.md) deja abierta— perderíamos la jugada
-justo en el momento en que la partida estaba ganada. Queda salir del tablero
-primero, después el cuerpo del rival, después el propio.
+La forma de cobrarla es **darse la vuelta y chocar contra el propio cuerpo**.
+La celda de atrás de la cabeza es el cuello: está siempre —un cuerpo es
+contiguo, así que la celda que sigue a la cabeza la toca— y está ocupada por
+definición, que es toda la regla que mata. No depende de dónde estemos parados
+ni de lo que haga el rival.
+
+Las otras tres maneras de morir son peores, cada una por su motivo, y quedan
+sólo como reserva para una cabeza sin cuerpo detrás:
+
+- **La punta de la propia cola** es la única celda del cuerpo que podría no
+  matar: si el servidor permite seguir la celda que la cola libera en ese mismo
+  turno —la duda que [reglas-del-juego.md](reglas-del-juego.md) deja abierta, y
+  que 17.861 oportunidades registradas no resuelven— perderíamos la jugada
+  justo en el momento en que la partida estaba ganada. Por eso apuntar "a la
+  cola" tiene que querer decir el cuello: es el mismo cuerpo y sólo una de las
+  dos es segura.
+- **Salir del tablero** también mata, y era lo que este orden prefería antes,
+  pero sólo está disponible pegados a un borde.
+- **El cuerpo del rival** mata y necesita tenerlo al lado.
+- El **`#` no es una forma de morir**: cobra 500 y deja la serpiente donde
+  estaba, así que no puede terminar nada.
+
+Los logs no pueden arbitrar el orden: el tablero del `game_over` muestra la
+cabeza de la serpiente muerta exactamente donde la dejó el turno anterior, así
+que ninguna de las 40 muertes registradas dice sobre qué celda se pisó. Se
+apoya en la regla como la escribe
+[reglas-del-juego.md](reglas-del-juego.md) y como la aplica
+[`training/arena.py`](../training/arena.py): una cabeza sobre una celda ocupada
+muere.
+
+Sobre las **262 posiciones registradas** en las que nuestra ventaja pasó los
+1500, el bot se da la vuelta contra su propio cuerpo en **las 262**, y en
+ninguna cae sobre la punta de la cola.
 
 Lo que cambia más allá de las victorias gratis: **la partida ya no se decide
 en `remaining_moves == 0`**. Se decide en cuanto alguno saca 1500 de ventaja.
 Es una carrera a un margen.
+
+La táctica se puede apagar desde la pantalla inicial —la casilla *End the match
+on a 1500-point lead*, ver [desarrollo.md](desarrollo.md#al-arrancar)— y con
+ella apagada el bot juega cada partida hasta la última jugada. No es un modo de
+depuración: son dos maneras distintas de jugar el mismo tablero, y la de abajo
+es la que mide `blind` en todas las tablas de esta sección.
 
 #### Lo que midió
 
