@@ -53,20 +53,14 @@ class BotConfigTest(unittest.TestCase):
 
 
 class LaunchOptionsTest(unittest.TestCase):
-    """What the home screen answers with. Defaults matter: they are what a
-    display-less run gets, since there is no checkbox to read."""
+    """What the home screen answers with. The default matters: it is what
+    a display-less run gets, since there is no checkbox to read."""
 
-    def test_defaults_are_the_shipped_behaviour(self):
-        options = LaunchOptions()
+    def test_the_live_window_is_on_by_default(self):
+        self.assertTrue(LaunchOptions().show_live_window)
 
-        self.assertTrue(options.show_live_window)
-        self.assertTrue(options.close_out)
-
-    def test_either_answer_can_be_given(self):
-        options = LaunchOptions(show_live_window=False, close_out=False)
-
-        self.assertFalse(options.show_live_window)
-        self.assertFalse(options.close_out)
+    def test_it_can_be_turned_off(self):
+        self.assertFalse(LaunchOptions(show_live_window=False).show_live_window)
 
 
 if __name__ == "__main__":

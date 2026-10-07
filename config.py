@@ -50,11 +50,13 @@ class LaunchOptions:
     """
 
     # Whether to open the live board window alongside the terminal.
+    #
+    # The only question left. There was a second -- whether to end a won
+    # match by crashing on purpose -- and v7 answered it for good: a
+    # crash ends nothing, pays the opponent nothing and wipes our own
+    # score the first time (`game.crash`), so there is no setting of it
+    # worth offering.
     show_live_window: bool = True
-    # Whether to end a match on purpose once the lead is past what dying
-    # costs. On is the measured default; off plays every match out to the
-    # last move. See `game.closeout` and `bot.tactics.CloseOutStrategy`.
-    close_out: bool = True
 
 
 def _parse_usernames(raw: str | None) -> frozenset[str]:
