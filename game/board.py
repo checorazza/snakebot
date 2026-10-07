@@ -50,6 +50,19 @@ FOOD_MARKERS = "123456789"
 MULTIPLIER_MARKER = "X"
 WALL_MARKER = "#"
 
+# Tail food (v7, 7 Oct 2026), keyed by the side that may eat it -- which
+# is what the letter in the circle means, and it is the *other* snake's
+# crash that puts it there. A crashes, A's tail becomes `TAIL_FOOD["B"]`.
+#
+# Written as escapes rather than as the characters themselves so this file
+# reads the same whatever encoding it is opened with. They are one code
+# point each, inside the BMP, so indexing a row by position still works.
+TAIL_FOOD = {"A": "Ⓐ", "B": "Ⓑ"}  # circled A / circled B
+TAIL_FOOD_MARKERS = tuple(TAIL_FOOD.values())
+
+
+_OTHER_SIDE = {"A": "B", "B": "A"}
+
 
 @dataclass
 class Board:
@@ -103,6 +116,22 @@ class Board:
         """Every cell of the `#` wall. One straight run at a time, so these
         are collinear -- `game.walls` is what reads the shape."""
         return self.find_all(WALL_MARKER)
+
+    def tail_food_positions(self, side: str) -> list[tuple[int, int]]:
+        """The shed-tail cells `side` is allowed to eat, which are the
+        ones the *other* snake dropped by crashing (`game.crash`).
+
+        Worth +100 times our multiplier and a cell of growth, in any order
+        and with no sequence to respect -- the one food on the board that
+        is not part of the digit cycle.
+        """
+        return self.find_all(TAIL_FOOD[side])
+
+    def shed_tail_positions(self, side: str) -> list[tuple[int, int]]:
+        """The cells `side` shed by crashing: its own tail, which only the
+        opponent may eat. Stepping on one clears it for nothing, which is
+        how a crash is denied to them."""
+        return self.find_all(TAIL_FOOD[_OTHER_SIDE[side]])
 
     def food_digits(self) -> dict[tuple[int, int], int]:
         """Every food cell and the digit written on it."""
