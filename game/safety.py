@@ -53,49 +53,80 @@ class SafetyContext:
     moves_left: int | None = None  # see `TurnState.moves_left`
     multiplier: int = FIRST_MULTIPLIER  # see `TurnState.multiplier`
     their_multiplier: int = FIRST_MULTIPLIER
-    # Our score minus theirs. Not about what is safe -- it is here because
-    # the match ends at a 1500-point margin (`game.closeout`), so it is
-    # the margin, not `moves_left`, that says how much game is left to
-    # play for. `game.search` prices the multiplier against it.
-    lead: int = 0  # see `TurnState.lead`
+    # The scoreboard, and how often each side has crashed. Not about what
+    # is safe in itself -- they are here because since v7 what a crash
+    # costs depends on both (`game.crash`), and `game.search` has to
+    # price one.
+    my_score: int = 0
+    their_score: int = 0
+    crashed: int = 0  # see `TurnState.crashed`
+    their_crashed: int = 0
+    # Shed tails (v7). `tail_food` is what *we* may eat -- their crashes --
+    # and `shed` is what we dropped, which only they may eat and which we
+    # can clear by stepping on it. Neither blocks anything: every one of
+    # these cells is walkable by both snakes.
+    tail_food: frozenset[tuple[int, int]] = frozenset()
+    shed: frozenset[tuple[int, int]] = frozenset()
+
+    @property
+    def lead(self) -> int:
+        """Our score minus theirs."""
+        return self.my_score - self.their_score
 
     @property
     def safe_moves(self) -> list[Direction]:
-        """Directions that don't die on the very next move and don't throw
-        away 500 points. A multiplier pickup is never struck off: it is
-        free points and a permanent raise.
+        """Directions that neither crash nor throw 500 points away. A
+        multiplier pickup is never struck off: it is free points and a
+        permanent raise, and neither is tail food we are allowed to eat.
 
-        Three things are not on equal footing. Dying is disqualifying. A
-        wrong digit costs 500. Butting a `#` also costs 500 *and* wastes
-        the move, since the snake stays where it is. So both fines are
-        filtered out only while that leaves something to play: cornered
-        between a body and a 4 we don't want, we take the 4, and cornered
-        with nothing but a wall to walk at, we walk at the wall -- it is
-        500 points and a lost turn, against a death worth 1500 and the
-        rest of the match.
+        The two costs are not equal. A wrong digit is 500 and the move
+        still happens. A crash is the move not happening at all, plus the
+        tail, plus the score (`game.crash`) -- so crashes are filtered out
+        first and wrong digits only after, and each only while that leaves
+        something to play. Cornered between a body and a 4 we don't want,
+        we take the 4.
         """
-        survivable = self.survivable_moves
-        free = [d for d in survivable if not self._fined(d)]
-        return free or survivable
+        # Empty when every direction crashes, which v7 made a real
+        # position rather than a lost one. Callers fall back to an
+        # arbitrary direction there and that is not a shrug: every crash
+        # costs exactly the same, whatever was hit (`game.crash`).
+        standing = self.non_crashing_moves
+        free = [d for d in standing if not self._wrong_bite(d)]
+        return free or standing
 
     @property
-    def survivable_moves(self) -> list[Direction]:
-        """Directions that merely don't die -- wrong digits and walls
-        included, because neither of those kills us."""
-        return [d for d in Direction if not self._deadly(d)]
+    def non_crashing_moves(self) -> list[Direction]:
+        """Directions that leave the snake somewhere new: everything but
+        a body, an edge and the `#`.
 
-    def _fined(self, direction: Direction) -> bool:
-        """Whether the move costs 500 without killing us."""
-        return self._wrong_bite(direction) or self._walled(direction)
+        This used to be `survivable_moves`, and the rename is the v7 rule
+        in one word. None of these moves is survival any more -- a crash
+        is survived too, at the price in `game.crash` -- so what the list
+        actually holds is the moves that are not crashes. Wrong digits
+        stay in: those move the snake, they just cost.
+        """
+        return [d for d in Direction if not self._crashes(d)]
 
-    def _walled(self, direction: Direction) -> bool:
-        """Whether the move butts into the `#`: 500 points and no move."""
-        return step(self.me.head, direction) in self.walls
+    # Kept under the old name for callers that only ever wanted "the moves
+    # worth considering at all". There is nothing left that `survivable`
+    # would mean on its own, since every move is survivable now.
+    survivable_moves = non_crashing_moves
 
-    def _deadly(self, direction: Direction) -> bool:
+    @property
+    def crashing_moves(self) -> list[Direction]:
+        """The ones that do crash. Playable, when nothing else is."""
+        return [d for d in Direction if self._crashes(d)]
+
+    def _crashes(self, direction: Direction) -> bool:
+        """Whether the move crashes: a body, the edge or the `#`.
+
+        The `#` is in there rather than beside it, which it was not before
+        v7. A wall bump used to be its own thing -- a flat 500 and a lost
+        turn, explicitly not a death. Now every way of crashing has the
+        same consequences, so the wall stopped being a special case and
+        this is one predicate instead of two.
+        """
         cell = step(self.me.head, direction)
-        if cell in self.walls:
-            return False  # a fine and a wasted turn, not a death
         return not self.board.in_bounds(*cell) or cell in self.blocked
 
     def _wrong_bite(self, direction: Direction) -> bool:
@@ -111,9 +142,11 @@ class SafetyContext:
         space rather than a hopeful one -- see `contested`.
         """
         extra = self.contested if contested else frozenset()
-        # Butting the wall leaves us standing where we are, so the room it
-        # leaves is the room we already have, not the room inside the `#`.
-        landing = self.me.head if self._walled(direction) else step(self.me.head, direction)
+        # A crash leaves us standing where we are, so the room it leaves is
+        # the room we already have -- not the room on the far side of
+        # whatever we hit. True of the `#` before v7 and of every crash
+        # since (`game.crash`).
+        landing = self.me.head if self._crashes(direction) else step(self.me.head, direction)
         return self.board.reachable_area(landing, self.blocked | extra)
 
     @property
@@ -150,7 +183,12 @@ class SafetyContext:
             moves_left=state.moves_left,
             multiplier=state.multiplier,
             their_multiplier=state.their_multiplier,
-            lead=state.lead,
+            my_score=state.my_score,
+            their_score=state.their_score,
+            crashed=state.crashed,
+            their_crashed=state.their_crashed,
+            tail_food=frozenset(board.tail_food_positions(state.side)),
+            shed=frozenset(board.shed_tail_positions(state.side)),
         )
 
 
