@@ -27,6 +27,12 @@ class TurnState:
     # between turns (`game.hesitation`). The payload doesn't say it;
     # `bot.tactics.TacticalStrategy` fills it in before deciding.
     their_delay: int = 0
+    # How many times each side has already crashed. Not in the payload --
+    # `game.crash.CrashLedger` counts them by watching heads -- and it has
+    # to be known, because the first crash costs a whole score and the
+    # rest cost 500. `bot.tactics` fills both in before anything reads them.
+    crashed: int = 0
+    their_crashed: int = 0
 
     @property
     def wanted(self) -> int:
@@ -47,11 +53,19 @@ class TurnState:
         return self.multiplier_2 if self.side == "A" else self.multiplier_1
 
     @property
+    def my_score(self) -> int:
+        return self.score_1 if self.side == "A" else self.score_2
+
+    @property
+    def their_score(self) -> int:
+        return self.score_2 if self.side == "A" else self.score_1
+
+    @property
     def lead(self) -> int:
-        """Our score minus theirs. The only number that decides the
-        match, and -- since a death ends the game outright -- the number
-        that says whether dying wins it (`game.closeout`)."""
-        return (self.score_1 - self.score_2) if self.side == "A" else (self.score_2 - self.score_1)
+        """Our score minus theirs: the number that decides the match, since
+        v7 left nothing else that can end one early except a side falling
+        past `game.crash.LOSS_FLOOR`."""
+        return self.my_score - self.their_score
 
     @property
     def moves_left(self) -> int | None:
