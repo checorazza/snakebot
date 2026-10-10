@@ -66,11 +66,11 @@ from dataclasses import dataclass, replace
 
 from game.bodies import Body, order_body
 from game.chain import DEFAULT_DECAY, best_chain
+from game.crash import KEPT_CELLS, TAIL_FOOD_POINTS, crash_cost, tail_food_value
 from game.board import Board
-from game.closeout import DEATH_SWING
 from game.direction import Direction, step
 from game.safety import SafetyContext
-from game.walls import WALL_PENALTY, shrunk
+from game.walls import shrunk
 from game.sequence import (
     FIRST_MULTIPLIER,
     FIRST_WANTED,
@@ -83,28 +83,28 @@ from game.sequence import (
 
 Cell = tuple[int, int]
 
-# Points, to match the server's own scale: dying costs 500 and pays the
-# survivor 1000 (see `training.arena`), so a death swings 1500. What a
-# bite is worth is `game.sequence`'s business now, not a constant here:
-# it runs from +900 for a wanted 9 down to -500 for anything unwanted.
+# Points, to match the server's own scale. What a bite is worth is
+# `game.sequence`'s business, not a constant here: it runs from +900 for
+# a wanted 9 down to -500 for anything unwanted.
 #
-# The swing is not the whole cost of dying, and under v4 it stopped being
-# most of it. A death also forfeits every bite left in the match, and
-# those are multiplied: at x1 a bite was 100 and the 1500 swing was
-# fifteen of them, but at x10 a bite is 4550 and the swing is a third of
-# one. Priced at the swing alone the bot will trade its life for a single
-# digit and be right about the arithmetic, which is how it came to die
-# twenty-odd times per 100 games against an opponent that dies five --
-# while the board still showed it 230 free cells on the move before.
+# What crashing costs is `game.crash`'s business, and since v7 it is not
+# a constant at all. It used to be: a death ended the match and swung the
+# margin 1500, so `DEATH_SCORE` was that swing and `_death_score` added
+# the bites the match had left, because forfeiting the rest of the game
+# was the part the flat number missed.
 #
-# `_death_score` therefore charges the swing plus the rest of the match,
-# which is what `_remaining_food` measures -- over the whole move budget,
-# deliberately, and not over the shorter run the multiplier is priced
-# against (`_food_still_to_multiply`): the match a death forfeits is the
-# whole one, however early it was going to end. `DEATH_SCORE` stays the
-# floor it always was, for the places that have no position to hand.
-DEATH_SCORE = -1500.0
-KILL_SCORE = 1500.0
+# None of that survives. A crash ends nothing, pays the opponent nothing,
+# and costs two things that both depend on the position: our score, whole
+# if we have not crashed yet and 500 if we have, and our tail, which
+# becomes food for them at 100 a cell times *their* multiplier. Three
+# cells long with nothing banked it is nearly free; long and ahead it is
+# the match. So the number is computed per position and there is no
+# constant left to tune.
+#
+# `CRASH_FLOOR` is what remains: the worst a single crash can be made to
+# look to a caller with no position to hand, kept because a few places
+# still want a sentinel that is unambiguously terrible.
+CRASH_FLOOR = -1500.0
 
 # Weights, tuned over 200- to 800-game matches per setting against a
 # frozen copy of the bot they were meant to beat. The search beats the
@@ -248,18 +248,28 @@ class Position:
     food: tuple[tuple[Cell, int], ...]  # (cell, digit), frozen so Position stays hashable
     pickups: frozenset[Cell] = frozenset()  # the `X` cells, a step of multiplier each
     walls: frozenset[Cell] = frozenset()  # the `#` cells; see `game.walls`
+    # Shed tails (v7): `tail_food` is theirs for us to eat, `shed` is ours
+    # for them. Not in `blocked` -- both are walkable by both snakes.
+    tail_food: frozenset[Cell] = frozenset()
+    shed: frozenset[Cell] = frozenset()
     wanted: int = FIRST_WANTED  # shared: one cycle, both snakes
     multiplier: int = FIRST_MULTIPLIER  # ours; every digit we eat pays this many times
     their_multiplier: int = FIRST_MULTIPLIER
     their_delay: int = 0  # turns the opponent is expected to keep stalling (`game.hesitation`)
     moves_left: int | None = None  # our moves left in the game; None for no horizon
-    # Our score minus theirs, as the turn started. Deliberately *not*
-    # updated ply by ply, even though the search already knows what every
-    # move scores: it is a fact about the match, and holding it still is
-    # what keeps `_held_multiplier` the same number on every leaf -- the
-    # property that stops the pickup term being a promise the bot can
-    # collect forever (see `TURNS_PER_BITE` above).
-    lead: int = 0  # see `TurnState.lead`
+    # The scoreboard, as the turn started. Deliberately *not* updated ply
+    # by ply even though the search knows what every move pays: these are
+    # facts about the match, and holding them still is what keeps
+    # `_held_multiplier` the same number on every leaf -- the property
+    # that stops the pickup term being a promise the bot can collect
+    # forever (see `TURNS_PER_BITE` above).
+    #
+    # They are here because `_crash_score` cannot be a constant: what a
+    # crash costs is our score if it is our first and 500 if it is not.
+    my_score: int = 0
+    their_score: int = 0
+    crashed: int = 0  # our crashes so far; the first one is the expensive one
+    their_crashed: int = 0
 
     @property
     def blocked(self) -> frozenset[Cell]:
@@ -278,9 +288,23 @@ class Position:
     def digits(self) -> dict[Cell, int]:
         return dict(self.food)
 
-    def without(self, cell: Cell) -> tuple[tuple[Cell, int], ...]:
-        """The food left once whatever is on `cell` has been eaten."""
-        return tuple((pos, digit) for pos, digit in self.food if pos != cell)
+    def without(self, cell: Cell, digit: int | None = None) -> tuple[tuple[Cell, int], ...]:
+        """The food left once whatever is on `cell` has been eaten.
+
+        Taking the digit the board is serving clears **every copy of it**,
+        not just the one bitten -- that is v6 (30 Sep 2026), which put
+        each window digit on the board three to five times so that no one
+        could sit on the only copy. A wrong digit still only consumes the
+        copy touched, and the server puts another of the same value back.
+        """
+        gone = self._cleared_by(cell, digit)
+        return tuple(entry for entry in self.food if entry[0] not in gone)
+
+    def _cleared_by(self, cell: Cell, digit: int | None) -> frozenset[Cell]:
+        """Which food cells a bite on `cell` takes off the board."""
+        if digit != self.wanted:  # None is never a digit, so this is safe
+            return frozenset({cell})
+        return frozenset(pos for pos, value in self.food if value == digit)
 
     @classmethod
     def from_context(cls, context: SafetyContext, wanted: int | None = None) -> "Position":
@@ -292,13 +316,23 @@ class Position:
             food=tuple(sorted(context.board.food_digits().items())),
             pickups=frozenset(context.board.multiplier_positions()),
             walls=context.walls,
+            tail_food=context.tail_food,
+            shed=context.shed,
             wanted=context.wanted if wanted is None else wanted,
             multiplier=context.multiplier,
             their_multiplier=context.their_multiplier,
             their_delay=context.their_delay,
             moves_left=context.moves_left,
-            lead=context.lead,
+            my_score=context.my_score,
+            their_score=context.their_score,
+            crashed=context.crashed,
+            their_crashed=context.their_crashed,
         )
+
+    @property
+    def lead(self) -> int:
+        """Our score minus theirs."""
+        return self.my_score - self.their_score
 
     def replacing(self, **changes) -> "Position":
         """A copy with some fields swapped -- the bookkeeping every ply does."""
@@ -336,7 +370,6 @@ class Search:
         pessimism: float = PESSIMISM,
         corridor_weight: float = CORRIDOR_WEIGHT,
         pickup_weight: float = PICKUP_WEIGHT,
-        bounded_horizon: bool = True,
         time_budget: float = TIME_BUDGET,
         max_rounds: int = MAX_ROUNDS,
     ):
@@ -347,11 +380,6 @@ class Search:
         self._pessimism = pessimism
         self._corridor_weight = corridor_weight
         self._pickup_weight = pickup_weight
-        # False prices the multiplier against the whole move budget, the
-        # way it was priced before the match started ending at a margin.
-        # Kept as the control for that measurement -- see
-        # docs/algoritmo.md and `training.closer`.
-        self._bounded_horizon = bounded_horizon
         self._time_budget = time_budget
         self._max_rounds = max_rounds
 
@@ -359,7 +387,7 @@ class Search:
         """The highest-scoring move. Callers handle the case where nothing
         survives -- by then every move is equally lost.
 
-        Ranged over `survivable_moves` rather than `safe_moves`, which is
+        Ranged over `non_crashing_moves` rather than `safe_moves`, which is
         the one place that distinction matters: `safe_moves` strikes off
         bites on digits we don't want, because the tactics that can't
         reason about food would otherwise walk onto them for a cell of
@@ -368,7 +396,7 @@ class Search:
         onto a digit the board actually holds is the whole of `game.chain`.
         """
         position = Position.from_context(context, wanted)
-        moves = context.survivable_moves
+        moves = context.non_crashing_moves
         started = time.monotonic()
         best = max(moves, key=lambda d: self._value(position, d, 0))
         for rounds in range(1, self._max_rounds + 1):
@@ -393,39 +421,49 @@ class Search:
         Scoring is `game.sequence`'s, so taking the wanted digit pays
         `digit * 100 * multiplier` and taking any other costs a flat 500.
         Only the right one moves the cycle on; the wrong one leaves the
-        window exactly where it was. Either way the piece leaves *that
-        cell*, which is all the board below models.
+        window exactly where it was. The right one also clears every
+        other copy of itself -- see `Position.without`.
 
-        A multiplier pickup is the third thing a step can land on. It pays
-        its flat 50 here; what it is really worth -- a step of multiplier
-        on every digit still to come -- is priced at the leaf by
-        `_pickup_value`, because it is a claim on the rest of the match
-        rather than points banked now. It does not grow the snake, which
-        `_stepped` already gets right: a pickup is not food, so nothing is
-        swallowed and the tail advances as on any ordinary move.
+        A multiplier pickup is the second thing a step can land on. It
+        pays its flat 50 here; what it is really worth -- a step of
+        multiplier on every digit still to come -- is priced at the leaf
+        by `_pickup_value`, because it is a claim on the rest of the
+        match rather than points banked now. It does not grow the snake.
 
-        The `#` is the fourth, and the only one where the snake does not
-        end up somewhere new: the move costs 500 and is otherwise thrown
-        away. It is still worth generating, because it is the one legal
-        move on a board where every other direction is a body or an edge
-        -- 500 points against the 1500 and the forfeited match a death
-        costs. The wall shrinks either way, so the position it leaves is
-        the one with a round taken off the wall.
+        Shed tail is the third and fourth, and they are the same cells
+        seen from opposite sides (`game.crash`). The ones carrying *our*
+        letter are theirs, dropped when they crashed: +100 times our
+        multiplier and a cell of growth, in any order, with no sequence
+        to respect and no replacement once taken. The ones carrying
+        theirs are what *we* dropped, and stepping on one only wipes it
+        off the board -- no points, no growth. That is not a wasted move
+        though: it is the only way to stop them collecting it.
+
+        The `#` is no longer a case here at all. Walking at one is a
+        crash now rather than a flat fine, and crashes are not generated
+        as moves -- `best_move` and `_follow_ups` both range over the
+        moves that do not crash.
         """
-        if step(position.mine.head, direction) in position.walls:
-            return float(WALL_PENALTY), position.replacing(walls=shrunk(position.walls))
         mine, eaten = _stepped(position.mine, direction, position.digits)
-        if mine.head in position.pickups:
+        head = mine.head
+        if head in position.tail_food:
+            return float(TAIL_FOOD_POINTS * position.multiplier), position.replacing(
+                mine=position.mine.stepped(head, ate=True),
+                tail_food=position.tail_food - {head},
+            )
+        if head in position.shed:
+            return 0.0, position.replacing(mine=mine, shed=position.shed - {head})
+        if head in position.pickups:
             return float(MULTIPLIER_POINTS), position.replacing(
                 mine=mine,
-                pickups=position.pickups - {mine.head},
+                pickups=position.pickups - {head},
                 multiplier=after_pickup(position.multiplier),
             )
         if eaten is None:
             return 0.0, position.replacing(mine=mine)
         return float(score_for(eaten, position.wanted, position.multiplier)), position.replacing(
             mine=mine,
-            food=position.without(mine.head),
+            food=position.without(head, eaten),
             wanted=after_eating(eaten, position.wanted),
         )
 
@@ -434,7 +472,9 @@ class Search:
         outcomes = [self._after_reply(position, d, rounds) for d in _their_replies(position)]
         outcomes = [value for value in outcomes if value is not None]
         if not outcomes:
-            return KILL_SCORE  # every reply available to them is fatal
+            # Every reply they have crashes. Not a kill any more: they
+            # pay for it and play on, and we get the tail.
+            return _their_crash_value(position)
         worst = min(outcomes)
         typical = sum(outcomes) / len(outcomes)
         return self._pessimism * worst + (1 - self._pessimism) * typical
@@ -452,33 +492,70 @@ class Search:
         digit and the position reads as fine, though they have just
         banked the points.
         """
-        if step(position.theirs.head, direction) in position.walls:
-            # They butt the wall: they stay put, 500 poorer, and it is our
-            # move again. Their loss counts for us exactly as their gains
-            # count against us.
-            bounced = position.replacing(walls=shrunk(position.walls))
-            return self._our_best(bounced, rounds) - float(WALL_PENALTY)
         theirs, eaten = _stepped(position.theirs, direction, position.digits)
         blocked = frozenset(position.mine) | frozenset(theirs.cells[1:])
-        if _dies(position.board, theirs.head, blocked):
+        if _crashes(position.board, theirs.head, blocked | position.walls):
             return None
+        on_tail = self._their_tail_step(position, theirs, rounds)
+        if on_tail is not None:
+            return on_tail
         if theirs.head in position.pickups:
             took = position.replacing(
                 theirs=theirs,
                 pickups=position.pickups - {theirs.head},
                 their_multiplier=after_pickup(position.their_multiplier),
             )
-            return self._our_best(took, rounds) - float(MULTIPLIER_POINTS)
+            return self._next_round(took, rounds) - float(MULTIPLIER_POINTS)
         if eaten is None:
-            return self._our_best(position.replacing(theirs=theirs), rounds)
+            return self._next_round(position.replacing(theirs=theirs), rounds)
         answered = position.replacing(
             theirs=theirs,
-            food=position.without(theirs.head),
+            food=position.without(theirs.head, eaten),
             wanted=after_eating(eaten, position.wanted),
         )
-        return self._our_best(answered, rounds) - float(
+        return self._next_round(answered, rounds) - float(
             score_for(eaten, position.wanted, position.their_multiplier)
         )
+
+    def _next_round(self, position: Position, rounds: int = 0) -> float:
+        """Hand over to our next move, a round having gone by.
+
+        Both snakes have moved, which is exactly when the `#` loses a cell
+        at each end (`game.walls`). The wall used to be shrunk only when
+        somebody walked into one, which was never the rule and only
+        happened to come up there; now that walking into one is a crash
+        and crashes are not searched, this is the only place it happens --
+        and the right one. A corridor a wall appears to seal may well be
+        open by the time we could reach it.
+        """
+        return self._our_best(position.replacing(walls=shrunk(position.walls)), rounds)
+
+    def _their_tail_step(
+        self, position: Position, theirs: Body, rounds: int
+    ) -> float | None:
+        """Their move onto a shed tail, or None if it is not one.
+
+        The two cells look identical on the board and mean opposite
+        things. The ones we dropped are theirs to eat, at 100 times their
+        multiplier, and they grow on them. The ones they dropped are no
+        use to them at all: stepping on one only wipes it, which is how
+        they deny it to us (`game.crash`).
+        """
+        head = theirs.head
+        if head in position.shed:
+            fed = position.replacing(
+                theirs=position.theirs.stepped(head, ate=True),
+                shed=position.shed - {head},
+            )
+            return self._next_round(fed, rounds) - float(
+                TAIL_FOOD_POINTS * position.their_multiplier
+            )
+        if head in position.tail_food:
+            wiped = position.replacing(
+                theirs=theirs, tail_food=position.tail_food - {head}
+            )
+            return self._next_round(wiped, rounds)
+        return None
 
     def _our_best(self, position: Position, rounds: int = 0) -> float:
         """The third ply: the best we can do once they have answered.
@@ -488,7 +565,7 @@ class Search:
         rather than as the position we were standing in.
         """
         values = [gained + self._deeper(nxt, rounds) for gained, nxt in self._follow_ups(position)]
-        return max(values) if values else _death_score(position)
+        return max(values) if values else _crash_score(position)
 
     def _deeper(self, position: Position, rounds: int) -> float:
         """Judge the position, or spend another round looking at it: their
@@ -502,7 +579,7 @@ class Search:
         with what that move scores on the way."""
         board, blocked = position.board, position.blocked
         for direction in Direction:
-            if _dies(board, step(position.mine.head, direction), blocked):
+            if _crashes(board, step(position.mine.head, direction), blocked):
                 continue
             yield self._advanced(position, direction)
 
@@ -525,7 +602,7 @@ class Search:
         """
         exits = _exits(position)
         if exits.doomed:
-            return _death_score(position)
+            return _crash_score(position)
         held = _reach(position, fenced=True, contested=True)
         if _room(held, position.fines) < len(position.mine):
             return self._fenced(position)
@@ -562,8 +639,7 @@ class Search:
         ahead = position.multiplier
         return (
             self._food_weight * _food_value(position, reach, theirs, self._food_decay)
-            + self._pickup_weight
-            * _multiplier_value(position, reach, theirs, self._food_decay, self._bounded_horizon)
+            + self._pickup_weight * _multiplier_value(position, reach, theirs, self._food_decay)
             + self._territory_weight * _territory(reach, theirs) / cells * ahead
             + self._space_weight * _room(reach, fines) / cells * ahead
         )
@@ -633,7 +709,7 @@ def _their_replies(position: Position) -> list[Direction]:
     +500 for us: every position with a stray digit beside their head was
     inflated by a move no bot in the logs has ever played.
     """
-    alive = [d for d in Direction if not _reply_dies(position, d)]
+    alive = [d for d in Direction if not _reply_crashes(position, d)]
     return _without_fines(position, alive) or alive
 
 
@@ -644,16 +720,14 @@ def _without_fines(position: Position, directions: list[Direction]) -> list[Dire
     return [
         d for d in directions
         if digits.get(step(position.theirs.head, d)) in (None, position.wanted)
-        and step(position.theirs.head, d) not in position.walls
+        and step(position.theirs.head, d) not in position.walls  # a crash, priced separately
     ]
 
 
-def _reply_dies(position: Position, direction: Direction) -> bool:
-    if step(position.theirs.head, direction) in position.walls:
-        return False  # they bounce off it 500 points poorer, not dead
+def _reply_crashes(position: Position, direction: Direction) -> bool:
     theirs, _ = _stepped(position.theirs, direction, position.digits)
-    blocked = frozenset(position.mine) | frozenset(theirs.cells[1:])
-    return _dies(position.board, theirs.head, blocked)
+    blocked = frozenset(position.mine) | frozenset(theirs.cells[1:]) | position.walls
+    return _crashes(position.board, theirs.head, blocked)
 
 
 def _reach(position: Position, fenced: bool, contested: bool = False) -> dict[Cell, int]:
@@ -690,28 +764,68 @@ def _room(reach: dict[Cell, int], fines: frozenset[Cell]) -> int:
     return len(reach) - sum(1 for cell in fines if cell in reach)
 
 
-def _dies(board: Board, head: Cell, blocked: frozenset[Cell]) -> bool:
+def _crashes(board: Board, head: Cell, blocked: frozenset[Cell]) -> bool:
+    """Whether putting a head on this cell is a crash: off the board, or
+    onto a body or a `#`. `blocked` is expected to carry the walls, which
+    `Position.blocked` does -- since v7 a wall bump is a crash like the
+    rest and no longer its own case (`game.crash`)."""
     return not board.in_bounds(*head) or head in blocked
 
 
-def _death_score(position: Position) -> float:
-    """What dying here actually costs: the 1500-point swing, plus every
-    bite we had left to take, at our own multiplier.
+def _crash_score(position: Position) -> float:
+    """What crashing here actually costs, as a negative number.
 
-    The second half is the one that matters under v4 and the one the flat
-    constant was missing -- see the note on `DEATH_SCORE`. It shrinks to
-    nothing as the game runs out, which is right: a death on the last
-    move really does cost only the swing.
+    Two halves, and neither is a constant (`game.crash`):
+
+    * **The score.** The first crash of the match takes all of it; every
+      one after takes 500. So the same crash is nearly free for a bot
+      that has banked nothing and ruinous for one that is ahead -- which
+      is the right shape, and the opposite of a flat penalty.
+    * **The tail.** Everything past the third cell becomes food the
+      opponent may eat, at `TAIL_FOOD_POINTS` a cell times *their*
+      multiplier. A long snake crashing hands over a trail worth more
+      than most digits.
+
+    What is deliberately not in here is the rest of the match. The old
+    `_death_score` charged it because a death really did forfeit every
+    bite left, and that was most of the cost under v4. A crash forfeits
+    one move and three cells of length. The game goes on.
     """
-    return DEATH_SCORE - _remaining_food(position, 0) * position.multiplier
+    lost = crash_cost(position.my_score, first=position.crashed == 0)
+    fed = tail_food_value(_shed_cells(position.mine), position.their_multiplier)
+    return -float(lost + fed)
+
+
+def _their_crash_value(position: Position) -> float:
+    """The mirror: what it is worth to us that *they* have to crash.
+
+    No +1000 any more -- they simply lose what `game.crash` says they
+    lose, and we get their tail if we can walk it. Their score coming off
+    the board moves the margin as surely as ours going on it.
+    """
+    if position.theirs is None:
+        return 0.0
+    lost = crash_cost(position.their_score, first=position.their_crashed == 0)
+    fed = tail_food_value(_shed_cells(position.theirs), position.multiplier)
+    return float(lost + fed)
+
+
+def _shed_cells(body: Body | None) -> int:
+    """How many cells a crash would turn into food, for a body this long."""
+    return max(0, len(body) - KEPT_CELLS) if body is not None else 0
 
 
 def _doomed(position: Position, space: int, length: int) -> float:
-    """A pocket with fewer free cells than our body has cells is one we
-    cannot fit back out of, however we coil: score it as the death it is,
-    scaled by how close to fitting it was so that a nearly-big-enough
-    pocket still beats walking straight into a wall."""
-    return _death_score(position) * (1 - space / length)
+    """A pocket with fewer free cells than our body has cells.
+
+    It used to be a deferred death: nowhere to coil meant the match ended
+    a few moves later. Under v7 it is a deferred *crash*, and the crash
+    is also the way out -- shedding back to three cells frees a snake
+    that cannot fit anywhere else. So it costs what a crash costs and not
+    what a game costs, still scaled by how close the pocket came to
+    fitting, so a nearly-big-enough one beats walking straight at a wall.
+    """
+    return _crash_score(position) * (1 - space / length)
 
 
 def _food_value(
@@ -758,7 +872,6 @@ def _multiplier_value(
     reach: dict[Cell, int],
     theirs: dict[Cell, int] | None,
     decay: float,
-    bounded: bool = True,
 ) -> float:
     """What the multiplier is worth here: the steps we already hold over
     the opponent, plus the best pickup still on the board.
@@ -781,12 +894,10 @@ def _multiplier_value(
     for the twenty bites still to come. The multiplier is worth having
     even while losing.
     """
-    return _held_multiplier(position, bounded) + _pickup_value(
-        position, reach, theirs, decay, bounded
-    )
+    return _held_multiplier(position) + _pickup_value(position, reach, theirs, decay)
 
 
-def _held_multiplier(position: Position, bounded: bool = True) -> float:
+def _held_multiplier(position: Position) -> float:
     """The steps we hold, less the steps they hold, each worth every digit
     there is still time to eat.
 
@@ -802,42 +913,8 @@ def _held_multiplier(position: Position, bounded: bool = True) -> float:
     when they take one -- which is what made netting their *food* run a
     disaster (see `_food_value`).
     """
-    return _worth_of(position, position.multiplier, 0, bounded)
-
-
-def _worth_of(position: Position, multiplier: int, steps: int, bounded: bool) -> float:
-    """What holding `multiplier` against theirs is worth, `steps` from now.
-
-    Split out from `_held_multiplier` because the pickup term needs the
-    same number one step higher up, and the *difference* between the two
-    is what a pickup actually pays (see `_step_worth`).
-    """
-    held = multiplier - position.their_multiplier
-    return held * _food_still_to_multiply(position, multiplier, steps, bounded)
-
-
-def _step_worth(position: Position, steps: int, bounded: bool) -> float:
-    """What one more step of multiplier adds, taken `steps` from now.
-
-    Not the same thing as one step's worth of bites, and the difference is
-    the whole of this change. When the match ran to `remaining_moves == 0`
-    the multiplier was linear in exactly the way the note on
-    `TURNS_PER_BITE` describes: x2 to x3 added one more copy of every
-    future bite, the same as x1 to x2, and how high the multiplier already
-    stood did not enter into it.
-
-    It ends at a 1500-point margin instead (`game.closeout`), and that
-    makes the steps diminish, because a bigger multiplier reaches the
-    margin sooner and so has fewer bites left to multiply. Asking for the
-    difference rather than for a step's face value is what keeps the
-    "taking beats waiting" invariant true by construction: taking the
-    pickup now pays exactly this, undiscounted, so the discounted promise
-    of standing beside it is always smaller.
-    """
-    stepped = after_pickup(position.multiplier)
-    return _worth_of(position, stepped, steps, bounded) - _worth_of(
-        position, position.multiplier, steps, bounded
-    )
+    steps = position.multiplier - position.their_multiplier
+    return steps * _remaining_food(position, 0)
 
 
 def _pickup_value(
@@ -845,7 +922,6 @@ def _pickup_value(
     reach: dict[Cell, int],
     theirs: dict[Cell, int] | None,
     decay: float,
-    bounded: bool = True,
 ) -> float:
     """The best pickup still going to be there when we arrive, discounted
     by how far off it is.
@@ -868,7 +944,7 @@ def _pickup_value(
     claimed = _claimed_by_them(ours, theirs)
     return max(
         (
-            _one_pickup(position, steps, decay, bounded)
+            _one_pickup(position, steps, decay)
             for cell, steps in ours
             if cell != claimed
         ),
@@ -891,73 +967,20 @@ def _claimed_by_them(ours: list[tuple[Cell, int]], theirs: dict[Cell, int] | Non
     return min(losing)[1] if losing else None
 
 
-def _one_pickup(position: Position, steps: int, decay: float, bounded: bool = True) -> float:
-    return (MULTIPLIER_POINTS + _step_worth(position, steps, bounded)) * decay ** steps
-
-
-def _food_still_to_multiply(
-    position: Position, multiplier: int, steps: int, bounded: bool
-) -> float:
-    """What a step of multiplier gets to multiply: the bites left before
-    the match is decided, at the average face value of one.
-
-    `_remaining_food` answers the same question against the move budget,
-    and that was the right horizon while the match ran to
-    `remaining_moves == 0`. It doesn't. The match ends the moment either
-    side leads by more than `DEATH_SWING` (`game.closeout`), which at the
-    rate either side scores is a long way short of 150 moves -- across the
-    thirteen matches logged on 26 Sep it was 60 of our moves, and 32 bites
-    to their side against 6 to ours.
-
-    That mattered because the old horizon made a pickup worth about nine
-    times a bite at x1 and three times at x3, and the bot bought
-    multiplier it never got to spend: one logged match reached x15 with
-    **zero** points from food. `moves_left` was promising 6.5 more bites
-    where the margin allowed two.
-
-    Bounded by both sides, because either can end it, and by
-    `moves_left`, which is still a ceiling.
-    """
-    if position.moves_left is None:
-        return 0.0
-    horizon = position.moves_left if not bounded else _moves_until_decided(position, multiplier)
-    return max(0, horizon - steps) / TURNS_PER_BITE * AVERAGE_BITE_POINTS
-
-
-def _moves_until_decided(position: Position, multiplier: int) -> float:
-    """How many of our own moves the match has left before someone's lead
-    passes `DEATH_SWING` and ends it.
-
-    Both sides' scoring rates are the one in the note on
-    `TURNS_PER_BITE` -- a bite of `AVERAGE_BITE_POINTS` every
-    `TURNS_PER_BITE` moves -- times their multiplier. That rate is what
-    the bot *should* manage rather than what it currently does (once every
-    131 moves in the Sep 26 logs); using the broken rate would price the
-    term to keep it broken.
-    """
-    ours = _moves_to_swing(DEATH_SWING + 1 - position.lead, multiplier)
-    theirs = _moves_to_swing(DEATH_SWING + 1 + position.lead, position.their_multiplier)
-    return min(position.moves_left, ours, theirs)
-
-
-def _moves_to_swing(points_needed: float, multiplier: int) -> float:
-    """How long a side needs to score `points_needed`. Zero when they are
-    already there: the match is over and nothing further gets multiplied."""
-    if points_needed <= 0:
-        return 0.0
-    return points_needed * TURNS_PER_BITE / (AVERAGE_BITE_POINTS * multiplier)
+def _one_pickup(position: Position, steps: int, decay: float) -> float:
+    return (MULTIPLIER_POINTS + _remaining_food(position, steps)) * decay ** steps
 
 
 def _remaining_food(position: Position, steps: int) -> float:
-    """Every digit there is still time to eat after `steps` moves, at the
-    average face value of a bite.
+    """What one step of multiplier gets to multiply: every digit there is
+    still time to eat after `steps` moves, at the average face value of a
+    bite. Zero once the match is too short to eat again, which is when a
+    pickup really is worth only its 50.
 
-    What is left of the *match*, over the move budget -- which is what
-    `_death_score` wants, and the only caller left. Dying forfeits the
-    whole match, and that does not get cheaper because the match is going
-    to end at a margin rather than run the budget out. The multiplier
-    terms want the other question and ask
-    `_food_still_to_multiply` instead.
+    The horizon is the move budget, and v7 put it back there. In between
+    it was the shorter run until somebody's lead passed 1500 and they
+    ended the match by dying, which was the right horizon for exactly as
+    long as dying ended matches. It doesn't, so this doesn't.
     """
     if position.moves_left is None:
         return 0.0

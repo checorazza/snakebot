@@ -1,26 +1,21 @@
 import unittest
 
 from game.bodies import Body
-from game.board import Board
+from game.board import TAIL_FOOD, Board
 from game.direction import Direction
 from game.safety import SafetyContext
 from game.search import (
-    AVERAGE_BITE_POINTS,
-    DEATH_SCORE,
-    KILL_SCORE,
-    MULTIPLIER_POINTS,
     Position,
     Search,
-    _death_score,
+    _crash_score,
+    _their_crash_value,
     _doomed,
     _exits,
     _held_multiplier,
-    _moves_until_decided,
     _one_pickup,
     _pickup_value,
     _reach,
     _food_value,
-    _step_worth,
     _stepped,
     _their_reach,
     _their_replies,
@@ -85,47 +80,71 @@ def _endgame() -> Position:
 
 
 class DoomedTest(unittest.TestCase):
-    def test_a_pocket_with_no_room_at_all_scores_as_death(self):
-        self.assertEqual(_doomed(_endgame(), 0, 5), DEATH_SCORE)
+    """A pocket too small to coil in used to be a deferred death. Under
+    v7 it is a deferred crash -- and the crash is also the way out of it,
+    since shedding back to three cells frees a snake that fits nowhere."""
+
+    def test_a_pocket_with_no_room_at_all_costs_a_whole_crash(self):
+        position = _endgame()
+
+        self.assertEqual(_doomed(position, 0, 5), _crash_score(position))
 
     def test_a_nearly_big_enough_pocket_beats_a_wall(self):
         position = _endgame()
 
         self.assertGreater(_doomed(position, 4, 5), _doomed(position, 1, 5))
-        self.assertGreater(_doomed(position, 1, 5), DEATH_SCORE)
+        self.assertGreater(_doomed(position, 1, 5), _crash_score(position))
 
 
-class DeathScoreTest(unittest.TestCase):
-    """Dying costs the 1500-point swing *and* every bite left in the
-    match, which the flat constant was missing -- see game/search.py."""
+class CrashScoreTest(unittest.TestCase):
+    """What crashing costs, which since v7 is not a constant: our score
+    (all of it the first time, 500 after) plus the tail we hand over at
+    100 a cell times *their* multiplier. See `game.crash`."""
 
     def _position(self, **over) -> Position:
-        base = Position.from_context(_context([_row("aaA"), _row(""), _row("Bbb")]))
+        base = Position.from_context(_context([_row("aaaaaA"), _row(""), _row("Bbb")]))
         return base.replacing(**over)
 
-    def test_on_the_last_move_it_is_only_the_swing(self):
-        self.assertEqual(_death_score(self._position(moves_left=0)), DEATH_SCORE)
+    def test_the_first_crash_costs_the_whole_score(self):
+        position = self._position(my_score=1200, crashed=0, their_multiplier=1)
 
-    def test_with_the_match_ahead_it_costs_far_more_than_the_swing(self):
-        self.assertLess(_death_score(self._position(moves_left=150)), DEATH_SCORE)
+        # Six cells, so three are shed at 100 each times their x1.
+        self.assertEqual(_crash_score(position), -(1200 + 300))
 
-    def test_the_later_it_is_the_less_dying_costs(self):
-        early = _death_score(self._position(moves_left=150))
-        late = _death_score(self._position(moves_left=20))
+    def test_a_later_crash_costs_five_hundred_instead(self):
+        position = self._position(my_score=1200, crashed=1, their_multiplier=1)
 
-        self.assertLess(early, late)
-        self.assertLess(late, DEATH_SCORE)
+        self.assertEqual(_crash_score(position), -(500 + 300))
 
-    def test_a_high_multiplier_makes_dying_worse(self):
-        # The whole point: at x10 the forfeited bites are ten times the
-        # size, so the same board is ten times more dangerous.
-        plain = _death_score(self._position(moves_left=150, multiplier=1))
-        rich = _death_score(self._position(moves_left=150, multiplier=10))
+    def test_with_nothing_banked_and_nothing_to_shed_it_is_nearly_free(self):
+        short = Position.from_context(_context([_row("aaA"), _row(""), _row("Bbb")]))
+        position = short.replacing(my_score=0, crashed=0)
 
-        self.assertLess(rich, plain)
+        # A first crash on a zero score still pays the 500 -- crashing is
+        # never a way to clear a debt -- and three cells shed nothing.
+        self.assertEqual(_crash_score(position), -500.0)
 
-    def test_an_unknown_horizon_falls_back_to_the_swing(self):
-        self.assertEqual(_death_score(self._position(moves_left=None)), DEATH_SCORE)
+    def test_a_longer_snake_hands_over_more(self):
+        short = _crash_score(self._position(my_score=0, crashed=1))
+        long_body = self._position(my_score=0, crashed=1).replacing(
+            mine=Body(tuple((0, c) for c in range(9)), True)
+        )
+
+        self.assertLess(_crash_score(long_body), short)
+
+    def test_their_multiplier_is_what_prices_the_tail(self):
+        cheap = _crash_score(self._position(my_score=0, crashed=1, their_multiplier=1))
+        dear = _crash_score(self._position(my_score=0, crashed=1, their_multiplier=5))
+
+        self.assertLess(dear, cheap)
+
+    def test_the_rest_of_the_match_is_not_charged_any_more(self):
+        # The old `_death_score` grew with `moves_left`, because a death
+        # forfeited every bite left. A crash forfeits one move.
+        early = _crash_score(self._position(my_score=400, crashed=1, moves_left=190))
+        late = _crash_score(self._position(my_score=400, crashed=1, moves_left=2))
+
+        self.assertEqual(early, late)
 
 
 class PositionTest(unittest.TestCase):
@@ -185,7 +204,7 @@ class FencedTest(unittest.TestCase):
         fenced = Search()._evaluate(self._position(rows))
 
         self.assertLess(fenced, 0)
-        self.assertGreater(fenced, DEATH_SCORE)
+        self.assertGreater(fenced, _crash_score(self._position(rows)))
 
     def test_the_same_pocket_with_the_digit_removed_is_fine(self):
         rows = ["|aaaa     |", "|A        |", "|aaaa     |"]
@@ -195,8 +214,9 @@ class FencedTest(unittest.TestCase):
     def test_too_little_room_even_past_the_digit_is_death(self):
         # Eleven cells of snake, five of room even after paying the fine.
         rows = ["|aaaaa|", "|A 7  |", "|aaaaa|"]
+        position = self._position(rows)
 
-        self.assertLess(Search()._evaluate(self._position(rows)), DEATH_SCORE / 2)
+        self.assertLess(Search()._evaluate(position), _crash_score(position) / 2)
 
 
 class ExitsTest(unittest.TestCase):
@@ -217,7 +237,7 @@ class ExitsTest(unittest.TestCase):
         self.assertFalse(_exits(corridor).doomed)
         self.assertTrue(_exits(corridor).cornered)
         self.assertTrue(_exits(doomed).doomed)
-        self.assertEqual(Search()._evaluate(doomed), DEATH_SCORE)
+        self.assertEqual(Search()._evaluate(doomed), _crash_score(doomed))
 
     def test_a_single_exit_the_opponent_is_nowhere_near_is_not_a_corridor(self):
         # A directly below us blocks the way down but can't reach the way
@@ -518,14 +538,16 @@ class TheirRepliesTest(unittest.TestCase):
 
 
 class ReplyValueTest(unittest.TestCase):
-    def test_a_reply_that_kills_the_opponent_is_not_one_they_would_play(self):
+    def test_every_reply_crashing_is_worth_what_their_crash_pays_us(self):
         # B's head is boxed in by our body on all four sides, so every
-        # reply available to it is fatal -- worth the survivor's bonus.
+        # reply available to it crashes. Not a kill since v7: they pay
+        # out of their own score and hand us their tail, and the match
+        # carries on (`game.crash`).
         rows = ["| a   |", "|aBa  |", "| aa  |", "| A   |"]
         position = Position.from_context(_context(rows))
         search = Search()
 
-        self.assertEqual(search._reply_value(position), KILL_SCORE)
+        self.assertEqual(search._reply_value(position), _their_crash_value(position))
 
     def test_pessimism_shifts_the_score_toward_the_worst_reply(self):
         rows = [_row(""), _row(" A   B"), _row(""), _row("   1")]
@@ -559,12 +581,12 @@ class CoiledBodyRegressionTest(unittest.TestCase):
     def test_the_coiled_body_is_not_trusted_to_name_its_own_tail(self):
         self.assertFalse(Position.from_context(self._board()).mine.ordered)
 
-    def test_the_one_cell_pocket_is_scored_as_the_death_it_is(self):
+    def test_the_one_cell_pocket_is_scored_as_the_crash_it_is(self):
         context = self._board()
         position = Position.from_context(context)
         search = Search()
 
-        self.assertLess(search._value(position, Direction.LEFT), DEATH_SCORE / 2)
+        self.assertLess(search._value(position, Direction.LEFT), _crash_score(position) / 2)
         self.assertGreater(search._value(position, Direction.RIGHT), 0)
 
     def test_the_bot_no_longer_plays_the_move_that_killed_it(self):
@@ -621,107 +643,86 @@ def _open_board() -> Board:
     return Board.parse(NEWLINE.join([_row(""), _row(" A       B"), _row("")]))
 
 
-class DecidedHorizonTest(unittest.TestCase):
-    """The multiplier is worth the bites left *before the match is
-    decided*, which is not the move budget: a death ends the game and a
-    1500-point lead can force one, so the match ends at a margin
-    (`game.closeout`). Read from the thirteen matches logged on 26 Sep --
-    60 of our moves a game, 32 bites to their side against 6 to ours,
-    and one match reaching x15 with no points from food at all.
-    """
+class TailFoodTest(unittest.TestCase):
+    """Shed tail (v7). The same cells mean opposite things to the two
+    snakes: food to the one whose letter is in the circle, and nothing
+    but a cell to wipe for the one that dropped them (`game.crash`)."""
 
-    def _position(self, multiplier: int = 1, their: int = 1, lead: int = 0) -> Position:
-        state = TurnState(
-            game_id="g", turn_token="t", board=_open_board(),
-            side="A", score_1=0, score_2=0, remaining_moves=280,
-        )
-        return Position.from_context(SafetyContext.for_turn(state)).replacing(
-            multiplier=multiplier, their_multiplier=their, lead=lead
-        )
+    def _position(self, rows, side="A", **over) -> Position:
+        return Position.from_context(_context(rows, side=side)).replacing(**over)
 
-    def test_the_match_is_decided_well_inside_the_move_budget(self):
-        position = self._position()
+    # A faces a cell of tail food it may eat; B is well away.
+    OURS = ["|        |", "|aaA" + TAIL_FOOD["A"] + "   |", "|      bbB|"]
+    # ...and the same board with the other letter on it: A's own shed tail.
+    THEIRS = ["|        |", "|aaA" + TAIL_FOOD["B"] + "   |", "|      bbB|"]
 
-        self.assertLess(_moves_until_decided(position, 1), position.moves_left)
+    def test_eating_ours_pays_a_hundred_times_our_multiplier(self):
+        position = self._position(self.OURS, multiplier=3)
 
-    def test_a_bigger_multiplier_reaches_the_margin_sooner(self):
-        position = self._position(multiplier=4)
+        gained, after = Search()._advanced(position, Direction.RIGHT)
 
-        self.assertLess(
-            _moves_until_decided(position, 4), _moves_until_decided(position, 1)
-        )
+        self.assertEqual(gained, 300.0)
+        self.assertEqual(after.tail_food, frozenset())
 
-    def test_a_lead_near_the_line_leaves_almost_no_match_to_multiply(self):
-        near = self._position(lead=1400)
-        level = self._position(lead=0)
+    def test_eating_ours_grows_us(self):
+        position = self._position(self.OURS)
 
-        self.assertLess(_moves_until_decided(near, 1), _moves_until_decided(level, 1))
+        _, after = Search()._advanced(position, Direction.RIGHT)
 
-    def test_a_lead_past_the_line_leaves_none_of_it(self):
-        # Already won: nothing further gets multiplied, because there is
-        # no further. `bot.tactics.CloseOutStrategy` ends it before the
-        # search runs, so this is a boundary rather than a live case.
-        won = self._position(lead=5000)
+        self.assertEqual(len(after.mine), len(position.mine) + 1)
 
-        self.assertEqual(_moves_until_decided(won, 1), 0.0)
+    def test_it_is_not_part_of_the_cycle(self):
+        # No digit changes hands, so the window does not move and there
+        # is no wrong-digit fine to dodge.
+        position = self._position(self.OURS)
 
-    def test_the_move_budget_is_still_a_ceiling(self):
-        state = TurnState(
-            game_id="g", turn_token="t", board=_open_board(),
-            side="A", score_1=0, score_2=0, remaining_moves=4,
-        )
-        position = Position.from_context(SafetyContext.for_turn(state))
+        _, after = Search()._advanced(position, Direction.RIGHT)
 
-        self.assertEqual(_moves_until_decided(position, 1), position.moves_left)
+        self.assertEqual(after.wanted, position.wanted)
 
-    def test_each_further_step_of_multiplier_is_worth_less_than_the_last(self):
-        # The whole of the change. Priced against the move budget a step
-        # was worth the same at x8 as at x1 -- a flat 4084 against a
-        # bite's 455 -- and the bot bought multiplier it never spent.
-        worth = [_step_worth(self._position(multiplier=m), 0, True) for m in (1, 2, 3, 5, 8)]
+    def test_stepping_on_our_own_shed_tail_pays_nothing(self):
+        position = self._position(self.THEIRS)
 
-        self.assertEqual(worth, sorted(worth, reverse=True))
-        self.assertLess(worth[-1], worth[0] / 10)
+        gained, after = Search()._advanced(position, Direction.RIGHT)
 
-    def test_the_control_prices_every_step_the_same(self):
-        worth = [_step_worth(self._position(multiplier=m), 0, False) for m in (1, 2, 3, 5, 8)]
+        self.assertEqual(gained, 0.0)
+        self.assertEqual(len(after.mine), len(position.mine))
 
-        for step in worth[1:]:
-            self.assertAlmostEqual(step, worth[0])
+    def test_but_it_does_wipe_it_off_the_board(self):
+        # Which is the whole point of the move: they cannot have it now.
+        position = self._position(self.THEIRS)
 
-    def test_a_bite_outweighs_a_pickup_once_we_hold_a_step_or_two(self):
-        # What the logs asked for: 6 bites to their 32 while we took more
-        # pickups than they did. A digit averages AVERAGE_BITE_POINTS
-        # times our multiplier.
-        for multiplier in (2, 3, 5, 8):
-            position = self._position(multiplier=multiplier)
-            pickup = _one_pickup(position, 0, 0.9, True)
-            bite = AVERAGE_BITE_POINTS * multiplier
+        _, after = Search()._advanced(position, Direction.RIGHT)
 
-            self.assertLess(pickup, bite, f"x{multiplier}")
+        self.assertEqual(after.shed, frozenset())
 
-    def test_the_first_pickup_is_still_worth_more_than_one_bite(self):
-        # Not an over-correction: at x1 a step really does multiply every
-        # bite of the match, and scoring pickups at nothing cost -2404
-        # points a game when it was tried (see `_multiplier_value`).
-        position = self._position(multiplier=1)
+    def test_their_step_onto_what_we_shed_is_charged_against_us(self):
+        # B beside a cell A dropped. Their gain counts against us exactly
+        # as their bite does.
+        rows = [
+            "|          |",
+            "|aaA       |",
+            "|    " + TAIL_FOOD["B"] + "B    |",
+            "|          |",
+        ]
+        position = self._position(rows, their_multiplier=2)
+        search = Search()
 
-        self.assertGreater(_one_pickup(position, 0, 0.9, True), AVERAGE_BITE_POINTS)
+        fed = search._after_reply(position, Direction.LEFT)
+        ordinary = search._after_reply(position, Direction.DOWN)
 
-    def test_taking_a_pickup_still_beats_standing_beside_it(self):
-        # The invariant the whole module is built around, now holding by
-        # construction rather than by the step being constant: the promise
-        # is the difference the step makes, and taking pays it undiscounted.
-        for multiplier in (1, 2, 3, 5, 8):
-            position = self._position(multiplier=multiplier)
-            took = position.replacing(multiplier=multiplier + 1)
-            realised = MULTIPLIER_POINTS + (
-                _held_multiplier(took) - _held_multiplier(position)
-            )
+        self.assertLess(fed, ordinary)
 
-            self.assertGreater(
-                realised, _one_pickup(position, 1, 0.9, True), f"x{multiplier}"
-            )
+    def test_their_step_onto_their_own_shed_tail_is_free_to_us(self):
+        rows = [
+            "|          |",
+            "|aaA       |",
+            "|    " + TAIL_FOOD["A"] + "B    |",
+            "|          |",
+        ]
+        position = self._position(rows)
+
+        self.assertIsNotNone(Search()._after_reply(position, Direction.LEFT))
 
 
 class MultiplierTest(unittest.TestCase):
@@ -923,13 +924,13 @@ class DepthTest(unittest.TestCase):
 
 
 class OurBestTest(unittest.TestCase):
-    def test_no_legal_follow_up_is_scored_as_the_death_it_is(self):
+    def test_no_legal_follow_up_is_scored_as_the_crash_it_forces(self):
         # Our head boxed in on all four sides: whatever the opponent just
-        # played, we are dead next move.
+        # played, our next move crashes.
         rows = ["| a   |", "|aAa  |", "| a  B|", "|     |"]
         position = Position.from_context(_context(rows))
 
-        self.assertEqual(Search()._our_best(position), DEATH_SCORE)
+        self.assertEqual(Search()._our_best(position), _crash_score(position))
 
 
 if __name__ == "__main__":
