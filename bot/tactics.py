@@ -30,7 +30,7 @@ from bot.strategy import (
     _roomiest,
 )
 from game.analysis import GameAnalysis, analyze
-from game.closeout import DEFAULT_CUSHION, fatal_move, wins_by_ending_now
+from game.crash import CrashLedger
 from game.direction import Direction, step
 from game.hesitation import OpponentWatch
 from game.safety import SafetyContext
@@ -66,45 +66,6 @@ class Strategy(ABC):
     @abstractmethod
     def choose_move(self, state: TurnState, analysis: GameAnalysis) -> Direction:
         """Return the move for this turn, given a pre-computed analysis."""
-
-
-class CloseOutStrategy(Strategy):
-    """Ends the match, on purpose, by dying.
-
-    The only tactic here that does not read the board for an answer: it
-    reads the scoreboard. A death ends the game and moves the margin
-    1500 points, so a lead bigger than that is already a win and the
-    move that collects it is the move that kills us. See
-    `game.closeout` for the rule, the evidence, and which kinds of death
-    are certain enough to aim at.
-
-    It sits above `EscapeStrategy` because there is nothing left to
-    escape *to*: no danger, trap, food or territory can improve on a
-    result that is already final.
-    """
-
-    def __init__(self, cushion: int = DEFAULT_CUSHION, enabled: bool = True):
-        self.cushion = cushion
-        # Off means the match is played out to the last move however far
-        # ahead we are. It is a real way to play and not a debug switch:
-        # the lead keeps growing instead of being cashed at `lead - 1500`,
-        # so the margin ends up much larger and the win much less certain.
-        # Chosen on the home screen, and `training.closer` measures it.
-        self.enabled = enabled
-
-    def applies(self, state: TurnState) -> bool:
-        return self.enabled and wins_by_ending_now(state.lead, self.cushion)
-
-    def choose_move(self, state: TurnState, analysis: GameAnalysis) -> Direction:
-        context = SafetyContext.for_turn(state)
-        if context is None or not context.safe_moves:
-            return random.choice(list(Direction))
-
-        # Nothing fatal within reach is not a position that comes up --
-        # our own neck always touches our head -- but if it ever did,
-        # staying alive with the lead is the next best thing.
-        move = fatal_move(context)
-        return move if move is not None else _roomiest(context, context.safe_moves)
 
 
 class EscapeStrategy(Strategy):
@@ -284,14 +245,15 @@ class StrategySelector:
     move itself, see the class docstrings above for that -- following a
     fixed priority order:
 
-    0. `CloseOutStrategy`, whenever our lead is bigger than what dying
-       costs. A death ends the match, so such a lead is already a
-       finished win and the rest of this list is about a game that no
-       longer needs playing (`game.closeout`). It is the one tier that
-       reads the scoreboard rather than the board, which is why the
-       priority entries take the `TurnState` as well as the analysis.
-       `close_out=False` switches the tier off and the match is played
-       out to the last move instead -- the choice the home screen offers.
+    There used to be a tier above this one, `CloseOutStrategy`, which
+    ended a won match by crashing on purpose: a death stopped the game
+    and moved the margin 1500, so a lead past that was already a win and
+    the cheapest thing to do with it was collect it. v7 removed every
+    part of that -- a crash ends nothing, pays the opponent nothing, and
+    wipes our own score the first time (`game.crash`) -- so the tier is
+    gone rather than switched off. The priority entries still take the
+    `TurnState` as well as the analysis, because that is the shape a
+    scoreboard-reading tier needs and the next one will want it.
     1. `EscapeStrategy`, whenever `analysis.immediate_danger` or
        `analysis.i_am_trappable` -- this check runs first and returns
        immediately, so nothing below it can ever override escape,
@@ -347,15 +309,12 @@ class StrategySelector:
         attack_threshold: float = DEFAULT_ATTACK_THRESHOLD,
         aggressive_threshold: float = DEFAULT_AGGRESSIVE_THRESHOLD,
         food_threshold: float = DEFAULT_FOOD_THRESHOLD,
-        close_out_cushion: int = DEFAULT_CUSHION,
-        close_out: bool = True,
         search: Search | None = None,
     ):
         self.attack_threshold = attack_threshold
         self.aggressive_threshold = aggressive_threshold
         self.food_threshold = food_threshold
 
-        self.close_out = CloseOutStrategy(cushion=close_out_cushion, enabled=close_out)
         self.escape = EscapeStrategy()
         self.attack = AttackStrategy()
         self.aggressive = AggressiveStrategy()
@@ -367,7 +326,6 @@ class StrategySelector:
         # this and returns the first match, so each numbered tier above
         # is exactly one entry here, in the same order.
         self._priority: list[tuple[Callable[[TurnState, GameAnalysis], bool], Strategy]] = [
-            (lambda state, _analysis: self.close_out.applies(state), self.close_out),
             (_should_escape, self.escape),
             (self._should_attack, self.attack),
             (self._is_aggressive_opportunity, self.aggressive),
@@ -404,22 +362,34 @@ class TacticalStrategy(MoveStrategy):
     asks `StrategySelector` which tactic applies, and returns that
     tactic's move.
 
-    It is also where the one fact carried between turns lives: how long
-    the opponent has been stalling over the edible digit
-    (`game.hesitation`). It is written onto the state before anything
-    reads it, so the search prices the race with it.
+    It is also where the facts carried between turns live, and there are
+    two. How long the opponent has been stalling over the edible digit
+    (`game.hesitation`), and how many times each side has crashed
+    (`game.crash`) -- which the payload never says and which decides
+    whether the next crash costs a whole score or 500. Both are written
+    onto the state before anything reads it, so the search prices the
+    race and the risk with them.
     """
 
-    def __init__(self, selector: StrategySelector | None = None, watch: OpponentWatch | None = None):
+    def __init__(
+        self,
+        selector: StrategySelector | None = None,
+        watch: OpponentWatch | None = None,
+        crashes: CrashLedger | None = None,
+    ):
         self._selector = selector or StrategySelector()
         self._watch = watch or OpponentWatch()
+        self._crashes = crashes or CrashLedger()
 
     def choose_direction(self, state: TurnState) -> Direction:
         watched = self._watch.observe(state.game_id, state.board, state.side, behind=_behind(state))
         state.their_delay = watched.their_delay
+        counted = self._crashes.observe(state.game_id, state.board, state.side)
+        state.crashed, state.their_crashed = counted.mine, counted.theirs
         analysis = analyze(state)
         strategy = self._selector.select(state, analysis)
         return strategy.choose_move(state, analysis)
 
     def forget(self, game_id: str) -> None:
         self._watch.forget(game_id)
+        self._crashes.forget(game_id)
