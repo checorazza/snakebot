@@ -9,10 +9,6 @@ from typing import Callable
 from config import LaunchOptions
 from history.game_history import LOGS_DIR, clear_logs
 
-# Said under the close-out checkbox, because a bot that drives into its own
-# body on purpose looks exactly like a bot with a bug. See `game.closeout`.
-CLOSE_OUT_HINT = "The bot dies on purpose to lock the win in."
-
 
 class HomeWindow:
     def __init__(
@@ -40,17 +36,7 @@ class HomeWindow:
         self._gui_enabled_var = tk.BooleanVar(value=defaults.show_live_window)
         tk.Checkbutton(
             self._root, text="Show live game window", variable=self._gui_enabled_var
-        ).pack(padx=32, pady=(0, 4))
-
-        self._close_out_var = tk.BooleanVar(value=defaults.close_out)
-        tk.Checkbutton(
-            self._root,
-            text="End the match on a 1500-point lead",
-            variable=self._close_out_var,
-        ).pack(padx=32, pady=0)
-        tk.Label(self._root, text=CLOSE_OUT_HINT, fg="gray45", font=("Segoe UI", 8)).pack(
-            padx=32, pady=(0, 12)
-        )
+        ).pack(padx=32, pady=(0, 12))
 
         connect_button = tk.Button(
             self._root, text="Connect bot", width=24, command=self._connect
@@ -68,10 +54,7 @@ class HomeWindow:
         ).pack(padx=32, pady=(4, 24))
 
     def _connect(self) -> None:
-        chosen = LaunchOptions(
-            show_live_window=self._gui_enabled_var.get(),
-            close_out=self._close_out_var.get(),
-        )
+        chosen = LaunchOptions(show_live_window=self._gui_enabled_var.get())
         self._root.destroy()
         self._on_connect(chosen)
 
