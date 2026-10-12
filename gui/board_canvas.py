@@ -7,7 +7,13 @@ from __future__ import annotations
 
 import tkinter as tk
 
-from game.board import FOOD_MARKERS, MULTIPLIER_MARKER, WALL_MARKER, Board
+from game.board import (
+    FOOD_MARKERS,
+    MULTIPLIER_MARKER,
+    TAIL_FOOD,
+    WALL_MARKER,
+    Board,
+)
 from game.snake import opponent_snake, own_snake
 
 CELL_SIZE = 24
@@ -25,6 +31,12 @@ COLOR_PICKUP_TEXT = "#ffffff"
 # colour that reads as neither. It is drawn solid because that is what it
 # is to a snake -- a cell that cannot be entered -- even though it is
 # temporary and will shrink away from its ends (see game/walls.py).
+# Shed tail (v7). One colour per side rather than one for "tail food",
+# because which letter is in the circle is the whole of the rule: it says
+# who may eat it, and that is never the snake that dropped it.
+COLOR_TAIL_FOOD_A = "#26a69a"
+COLOR_TAIL_FOOD_B = "#ef6c00"
+COLOR_TAIL_FOOD_TEXT = "#ffffff"
 COLOR_WALL = "#78909c"
 COLOR_WALL_TEXT = "#263238"
 COLOR_OWN_HEAD = "#43a047"
@@ -82,19 +94,23 @@ def _cell_color(cell: str, pos: tuple[int, int], me, opponent) -> str:
     return COLOR_BACKGROUND
 
 
+_PRIZE_COLORS = {
+    WALL_MARKER: COLOR_WALL,
+    MULTIPLIER_MARKER: COLOR_PICKUP,
+    TAIL_FOOD["A"]: COLOR_TAIL_FOOD_A,
+    TAIL_FOOD["B"]: COLOR_TAIL_FOOD_B,
+}
+
+
 def _prize_color(cell: str) -> str | None:
     """The colour of whatever is sitting on the cell, or None for bare
     floor. Three kinds, three deliberately different colours: a pickup is
     always worth taking, four digits in five cost 500, and the wall is
     not worth anything at all -- it is the one that costs 500 and takes
     the move with it."""
-    if cell == WALL_MARKER:
-        return COLOR_WALL
-    if cell == MULTIPLIER_MARKER:
-        return COLOR_PICKUP
     if cell in FOOD_MARKERS or cell == LEGACY_FOOD:
         return COLOR_FOOD
-    return None
+    return _PRIZE_COLORS.get(cell)
 
 
 def _glyph_color(cell: str) -> str | None:
@@ -104,6 +120,8 @@ def _glyph_color(cell: str) -> str | None:
         return COLOR_WALL_TEXT
     if cell == MULTIPLIER_MARKER:
         return COLOR_PICKUP_TEXT
+    if cell in TAIL_FOOD.values():
+        return COLOR_TAIL_FOOD_TEXT
     if cell in FOOD_MARKERS:
         return COLOR_FOOD_TEXT
     return None
