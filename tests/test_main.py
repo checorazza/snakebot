@@ -7,6 +7,7 @@ from unittest import mock
 
 import main
 from client.protocol import Event
+from bot.tactics import TacticalStrategy
 from config import BotConfig, LaunchOptions
 from gui.scoreboard import CLEAR_TO_END_OF_SCREEN, CURSOR_UP, Scoreboard
 
@@ -82,12 +83,13 @@ class StatusReporterTest(unittest.TestCase):
         )
 
 
-class CloseOutWiringTest(unittest.TestCase):
-    """The home screen's checkbox has to reach the strategy that plays.
-    Everything between them is wiring, and wiring is exactly what silently
-    stops connecting."""
+class ConnectWiringTest(unittest.TestCase):
+    """`_connect` builds the bot that plays. There used to be a checkbox
+    feeding it -- whether to end a won match by crashing on purpose -- and
+    v7 took the strategy away with the rule it exploited (`game.crash`),
+    so what is left to check is that the thing still assembles."""
 
-    def _strategy_for(self, options: LaunchOptions):
+    def test_it_builds_a_tactical_bot(self):
         patches = (
             mock.patch.object(main, "WebSocketClient"),
             mock.patch.object(main.asyncio, "run"),
@@ -100,32 +102,9 @@ class CloseOutWiringTest(unittest.TestCase):
                 stack.enter_context(patch) for patch in patches
             ]
             client.return_value = mock.Mock()
-            main._connect(BotConfig(token="t"), mock.Mock(), options, window=None)
-        return bot.call_args.kwargs["strategy"]
+            main._connect(BotConfig(token="t"), mock.Mock(), LaunchOptions(), window=None)
 
-    def test_the_checkbox_ticked_gives_a_bot_that_closes_out(self):
-        strategy = self._strategy_for(LaunchOptions(close_out=True))
-
-        self.assertTrue(strategy._selector.close_out.enabled)
-
-    def test_the_checkbox_cleared_gives_a_bot_that_does_not(self):
-        strategy = self._strategy_for(LaunchOptions(close_out=False))
-
-        self.assertFalse(strategy._selector.close_out.enabled)
-
-    def test_a_run_without_a_display_keeps_the_default(self):
-        strategy = self._strategy_for(LaunchOptions())
-
-        self.assertTrue(strategy._selector.close_out.enabled)
-
-    def test_which_way_it_was_left_is_announced_either_way(self):
-        with self.assertLogs("main", level="INFO") as on:
-            main._announce_close_out(LaunchOptions(close_out=True))
-        with self.assertLogs("main", level="INFO") as off:
-            main._announce_close_out(LaunchOptions(close_out=False))
-
-        self.assertIn("close-out on", on.records[0].getMessage())
-        self.assertIn("close-out off", off.records[0].getMessage())
+        self.assertIsInstance(bot.call_args.kwargs["strategy"], TacticalStrategy)
 
 
 if __name__ == "__main__":

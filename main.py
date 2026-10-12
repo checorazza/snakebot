@@ -13,11 +13,10 @@ import threading
 
 from bot.matchmaking import ChallengePolicy
 from bot.snake_bot import SnakeBot
-from bot.tactics import StrategySelector, TacticalStrategy
+from bot.tactics import TacticalStrategy
 from client.protocol import Event
 from client.websocket_client import WebSocketClient
 from config import BotConfig, LaunchOptions
-from game.closeout import DEATH_SWING
 from gui.scoreboard import Scoreboard
 from history.game_history import GameHistory
 
@@ -82,9 +81,8 @@ def _connect(
     history = GameHistory(our_usernames=config.our_usernames)
     challenges = ChallengePolicy.from_env()
     _announce(challenges)
-    _announce_close_out(options)
     bot = SnakeBot(
-        strategy=TacticalStrategy(StrategySelector(close_out=options.close_out)),
+        strategy=TacticalStrategy(),
         history=history,
         on_update=_status_reporter(window, scoreboard, config.our_usernames),
         challenges=challenges,
@@ -117,21 +115,6 @@ def _announce(challenges: ChallengePolicy) -> None:
         ", ".join(sorted(challenges.allowed)) or "(anyone)",
         ", ".join(sorted(challenges.blocked)) or "(nobody)",
     )
-
-
-def _announce_close_out(options: LaunchOptions) -> None:
-    """Say which way the close-out was left, every run.
-
-    Both readings of a quiet start are bad. On, a bot that turns into its
-    own body the moment it is 1500 ahead looks like a crash rather than a
-    win being collected. Off, the bot passes up leads it could have banked
-    and there is nothing on screen to say it was asked to. See
-    `game.closeout`.
-    """
-    if options.close_out:
-        logger.info("close-out on - a lead over %d ends the match", DEATH_SWING)
-    else:
-        logger.info("close-out off - every match is played out to the last move")
 
 
 def _status_reporter(window, scoreboard: Scoreboard, our_usernames: frozenset[str]):
