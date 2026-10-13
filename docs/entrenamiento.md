@@ -64,27 +64,10 @@ come —el hábito del rival de los logs de septiembre, ver
 [algoritmo.md](algoritmo.md)—. Los lados se alternan partida por medio para
 que ninguna se quede con la ventaja de mover primero.
 
-A eso se le suman las que miden la regla de cierre
-([`training/closer.py`](../training/closer.py)):
-
-- `blind` — **el control**: este mismo bot con el cierre apagado
-  (`close_out_cushion` inalcanzable). Código idéntico, misma profundidad,
-  ciego nada más que a esta regla. Es contra quien hay que medirla.
-- `greedy-closer`, `farmer-closer`, `tactical-closer` — cualquiera de las
-  otras, más el hábito de `rivaluno`. Medir la regla sólo contra rivales
-  que no la tienen mide la mitad: las partidas que cerramos nosotros y nunca
-  las que nos cierran a nosotros.
-- `unbounded` — **el control del horizonte**: el bot tasando el multiplicador
-  contra `moves_left` en vez de contra lo que queda de partida antes de que
-  alguien la cierre (ver
-  [algoritmo.md](algoritmo.md#cuántas-mordidas-quedan-de-verdad)). Ya cierra,
-  como cualquier `tactical`, así que envolverlo en `closing` no agrega nada —
-  se probó como `unbounded-closer` y midió lo mismo (68,0% contra 67,0%), que
-  es exactamente lo que tenía que pasar. `closing` sirve para los rivales que
-  *no* cierran solos: `greedy`, `farmer`.
-- `pickups-half`, `pickups-none` — el bot con el término de multiplicador a
-  la mitad y apagado. Quedan para barrer el peso, que sigue sin barrerse
-  contra un rival que cierra.
+Hubo por un tiempo un puñado más (`blind`, `greedy-closer`, `unbounded`…) para
+medir la regla de cierre y el horizonte acotado del multiplicador. v7 se llevó
+las dos cosas que medían, así que se fueron con ellas — ver
+[Lo que v7 se llevó](algoritmo.md#lo-que-v7-se-llevó).
 
 Salida:
 

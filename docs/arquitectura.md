@@ -22,7 +22,7 @@ main.py                        elige entre conectarse o reproducir un log
   │     state.py               vista tipada del payload de `your_turn`
   │     direction.py           las cuatro direcciones y sus desplazamientos
   │     safety.py              qué es seguro este turno (incl. celdas disputadas)
-  │     closeout.py            cuándo morir gana la partida, y con qué jugada
+  │     crash.py               qué cuesta chocar, y qué se suelta al hacerlo
   │     bodies.py              orden cabeza-cola, y si ese orden es confiable
   │     search.py              búsqueda a tres plies + evaluación de posición
   │     analysis.py            qué TIPO de situación es este turno

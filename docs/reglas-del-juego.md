@@ -34,8 +34,12 @@ Llega como texto en el campo `board` de cada evento `your_turn`:
   entre 12 y 20, y no necesariamente cuadrado (`15x18` es tan válido como
   `15x15`). Nada en el código asume una medida fija.
 - `' '` celda vacía.
-- `'1'`..`'9'` comida. **Siempre hay exactamente 5 dígitos**, y no cualquiera
-  cinco: ver [el ciclo de dígitos](#el-ciclo-de-dígitos) más abajo.
+- `'1'`..`'9'` comida. Siempre hay **5 valores distintos**, y no cualesquiera
+  cinco; desde v6 cada uno aparece **repetido 3 a 5 veces**, así que las celdas
+  de comida son muchas más que cinco. Ver
+  [el ciclo de dígitos](#el-ciclo-de-dígitos) más abajo.
+- `'Ⓐ'`/`'Ⓑ'` comida de cola, desde v7: la letra del círculo dice quién puede
+  comerla. Puede no haber ninguna.
 - `'X'` un *pickup* de multiplicador. **Siempre hay exactamente 2.**
 - `'A'`/`'B'` son las cabezas, `'a'`/`'b'` los cuerpos. El campo `side` del
   evento dice cuál de las dos letras es la nuestra.
@@ -76,8 +80,24 @@ arriba la ventana es `12345`, así que el dígito servido es el `1`.
   pieza tampoco se consume: el mismo valor reaparece en otro lado.
 - Toda partida registrada abre en el `1`.
 
-Como el tablero siempre tiene los próximos cinco dígitos que vamos a necesitar,
-en orden, nunca hay una posición trabada: es una carrera pura. El parseo y el
+### v6: cada dígito, repetido
+
+Desde el **30/09/2026** cada uno de los cinco valores de la ventana está en el
+tablero **3 a 5 veces** en vez de una, justamente para que nadie pueda
+sentarse encima de la única copia del dígito servido.
+
+El orden no cambió: se come el dígito que toca, cualquiera de sus copias.
+Paga `dígito × 100 × multiplicador` **una sola vez** y hace crecer una sola
+celda, por la copia que se mordió. Y lo importante para simular: comerlo
+**borra todas las demás copias de ese dígito**, y el valor que sigue aparece
+con sus propias 3 a 5 copias. O sea que sólo una copia de cada dígito vale
+puntos nunca.
+
+Un dígito equivocado sigue costando −500, y ahí sí se consume sólo la copia
+tocada y reaparece otra del mismo valor.
+
+Como el tablero siempre tiene los próximos cinco valores que vamos a
+necesitar, en orden, nunca hay una posición trabada: es una carrera pura. El parseo y el
 puntaje están en [`game/sequence.py`](../game/sequence.py).
 
 ## El multiplicador
@@ -124,8 +144,9 @@ suposición**: todavía no hay ninguna partida no cuadrada registrada.
 Esto es lo más importante de toda la página y condiciona buena parte del
 algoritmo.
 
-`remaining_moves` arranca en 300 y baja de a **uno por jugada**, no por ronda:
-A juega en 300, B en 299, A en 298, y así hasta agotarlo. Cada lado hace 150
+`remaining_moves` arranca en 400 (300 hasta v6) y baja de a **uno por
+jugada**, no por ronda: A juega en 400, B en 399, A en 398, y así hasta
+agotarlo. Cada lado hace 200
 movimientos.
 
 La consecuencia práctica: **el rival siempre responde a nuestra jugada antes de
@@ -161,48 +182,82 @@ Saber *qué* celda es la cola es más difícil de lo que parece; ver
 | Comer el dígito servido | +`dígito` × 100 | **sí** |
 | Comer cualquier otro dígito | −500 | no |
 | Comer un `X` | +50 | no |
-| Morir | −500 para quien muere | no |
-| Que muera el rival | +1000 para quien sobrevive | no |
+| Primer choque | el puntaje pasa a 0 (−500 si ya era ≤ 0) | no |
+| Choques siguientes | −500 | no |
+| Que choque el rival | nada; se sueltan las celdas de su cola | — |
+| Comer comida de cola `Ⓐ`/`Ⓑ` | +100 | **sí** |
 
-Morir mueve el marcador 1500 puntos. Antes de v4 eso eran quince comidas y
-sobrevivir dominaba todo lo demás; ahora un solo `9` con x3 paga 2700, así que
-el peso relativo cambió y **la comida puede valer más que una muerte**. El +1
-por turno sigue siendo ruido: 150 puntos en toda la partida.
+Hasta v6 morir movía el marcador 1500 puntos y terminaba la partida, y eso
+dominaba todo lo demás. v7 lo borró: ver
+[v7: chocar ya no termina la partida](#v7-chocar-ya-no-termina-la-partida) más
+abajo, que es la sección que hay que leer antes que ninguna otra de esta
+página. El +1 por turno sigue siendo ruido: 200 puntos en toda la partida.
 
-Gana quien tenga **más puntos** cuando la partida termina. El −500 propio y el
-+1000 al sobreviviente los confirman los logs, jugada por jugada: en las diez
-muertes propias de `logs/training data` el margen se movió exactamente −1500,
-y en las veinte ajenas exactamente +1501 —el punto de más es el turno que nos
-pagaron por mover—.
+Gana quien tenga **más puntos** cuando la partida termina, que desde v7 es
+cuando se agotan las 400 jugadas o cuando alguien cae por debajo de −2500.
 
-### La partida termina cuando alguien muere
+(El −500 propio y el +1000 al sobreviviente de las reglas viejas quedaron
+confirmados jugada por jugada en su momento: en las diez muertes propias de
+`logs/training data` el margen se movió exactamente −1500 y en las veinte
+ajenas exactamente +1501. Ya no aplican.)
 
-Y es lo más importante de esta página después del orden de los turnos.
+### v7: chocar ya no termina la partida
 
-Morir no es sólo un golpe al marcador: **corta la partida ahí mismo**. Las 36
-muertes registradas en `logs/`, `logs/training data` y `logs/aborted` son, las
-36, el último evento de su archivo, con el marcador congelado donde estaba y
-`remaining_moves` lejos de cero —233, 236, 220 en las más tempranas—. No hay
-una sola partida en la que alguien muera y el juego siga.
+Es el cambio más grande que tuvieron estas reglas, y da vuelta la premisa
+sobre la que estaba construido todo el bot. Desde el **7/10/2026**, chocar
+—contra el propio cuerpo, contra el borde, contra un `#` o contra el rival—
+**no termina el juego**. En su lugar:
 
-De ahí sale la consecuencia que decide el campeonato: **quien va ganando por
-más de 1500 ya ganó**, porque puede cobrar la diferencia caminando contra un
-cuerpo. La partida termina en `ventaja − 1500`, que es positivo, y no queda
-jugada del rival que pueda tocarlo. Morir no es perder automáticamente —en los
-logs hay veinte partidas ganadas por el que murió— justamente por esto.
+- La serpiente **no se mueve**: se queda donde estaba, como pasaba con el `#`.
+  Y el `#` dejó de ser un caso aparte: las cuatro formas de chocar hacen
+  exactamente lo mismo.
+- **Pierde la cola.** Conserva sus primeras 3 celdas (cabeza y dos más) y todo
+  el resto se convierte en comida **para el rival**. Una serpiente de 3 celdas
+  no pierde nada.
+- **El primer choque pone el puntaje en 0.** Los siguientes cuestan −500. Si
+  al primer choque el puntaje ya es 0 o negativo, se cobran los −500 igual:
+  chocar nunca sirve para limpiar una deuda, y ese primer choque se gasta lo
+  mismo.
+- **El rival no cobra nada.** No hay +1000. Lo que gana es la cola, y la tiene
+  que ir a buscar.
+- Caer por debajo de **−2500** sí termina la partida, y la pierde quien llegó
+  ahí.
 
-Así juega `rivaluno`, y hasta donde muestran los logs no gana de ninguna
-otra manera: en las veinte partidas que nos sacó muriéndose iba ganando por
-entre 1597 y 3154, y en las veinte tenía jugada legal disponible. No se
-tropezó: cobró.
+La partida dura **400 jugadas, 200 por lado**, en vez de 300.
 
-O sea que la partida no se decide en `remaining_moves == 0`, se decide en
-cuanto alguno saca 1500 de ventaja. Es una carrera a un margen, no a un
-marcador final. `game/closeout.py` tiene la regla, la evidencia y qué muertes
-son lo bastante seguras como para apuntarles; `training/arena.py` siempre lo
-modeló así (`play` corta con `game.dead`), aunque el bot recién lo aprendió.
+#### La comida de cola
 
-## Muerte
+Las celdas que se sueltan al chocar se dibujan con la letra de quien **puede**
+comerlas, en un círculo: `Ⓐ` (U+24B6) sólo la come A, `Ⓑ` (U+24B7) sólo la
+come B. O sea que tu choque alimenta al rival, nunca a vos.
+
+- Comerla paga **+100 × tu multiplicador** y hace crecer una celda.
+- Se come **en cualquier orden y en cualquier momento**: no es parte del ciclo
+  de dígitos, así que no hay multa por el orden.
+- **No se repone** una vez comida.
+- La serpiente que la soltó **puede pisarla**: la celda se limpia, sin puntos
+  y sin crecer. Es la única forma de negársela al rival.
+
+En el JSON llegan como `"Ⓐ"` / `"Ⓑ"`, un carácter cada una. En
+Python `list(fila)` y `fila[i]` funcionan sin más; lo dice la página de reglas
+porque en otros lenguajes indexar bytes las parte en tres.
+
+#### Lo que esto deshace
+
+Hubo una táctica en este bot, `CloseOutStrategy`, que ganaba partidas
+chocando a propósito: una muerte cortaba el juego y movía el marcador 1500,
+así que una ventaja mayor que eso ya era una victoria y lo más barato era
+cobrarla. **v7 le sacó las tres patas**: no corta nada, no le paga nada al
+rival, y encima nos vacía el puntaje la primera vez. Pasó de ser la mejor
+jugada del tablero a la peor, y la táctica se borró en vez de apagarse.
+
+Lo que la reemplaza como modelo de riesgo está en
+[`game/crash.py`](../game/crash.py): un choque ya no cuesta un número fijo,
+cuesta *nuestro puntaje* si es el primero y 500 si no, más la cola entregada a
+100 la celda por **el multiplicador de ellos**. Con tres celdas y nada en el
+marcador es casi gratis; largos y ganando, es la partida.
+
+## Muerte y choque
 
 Una jugada es fatal si la cabeza termina fuera del tablero o sobre una celda
 ocupada por cualquiera de las dos serpientes. El `#` es la excepción y la
@@ -256,7 +311,7 @@ de ese turno.
 ### Ejemplo de un turno
 
 ```json
-< {"event": "your_turn", "data": {"board": "...", "remaining_moves": 300,
+< {"event": "your_turn", "data": {"board": "...", "remaining_moves": 400,
    "board_size": "15x18", "side": "A", "player_1": "beto@x.com", "score_1": 0,
    "player_2": "ana@x.com", "score_2": 0,
    "multiplier_1": 1, "multiplier_2": 1,

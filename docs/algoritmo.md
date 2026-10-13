@@ -25,7 +25,6 @@ nada de abajo puede pisar a nada de arriba.
 
 | # | Táctica | Se activa cuando |
 | --- | --- | --- |
-| 0 | `CloseOutStrategy` | Vamos ganando por más de 1500 |
 | 1 | `EscapeStrategy` | `immediate_danger` o `i_am_trappable` |
 | 2 | `AttackStrategy` | `opponent_trappable`, o el score de ataque llega a `attack_threshold` (1.0) |
 | 3 | `AggressiveStrategy` | El score llega a `aggressive_threshold` (1.0) |
@@ -34,133 +33,38 @@ nada de abajo puede pisar a nada de arriba.
 | 6 | `TerritoryStrategy` | Por defecto |
 
 Que escapar vaya antes que atacar es deliberado: un score de ataque de 0.95
-con `immediate_danger=True` igual escapa. Y que cerrar la partida vaya antes
-que escapar también: si la partida ya está ganada no queda nada de qué
-escapar.
+con `immediate_danger=True` igual escapa. Hubo un nivel 0 por encima de
+escapar y v7 se lo llevó: ver [Lo que v7 se llevó](#lo-que-v7-se-llevó).
 
 En la práctica, midiendo sobre partidas simuladas, **el 98% de los turnos
 caen en `FoodStrategy`**. Las demás tácticas son casos de borde, y eso está
 bien: son las que evitan los desastres.
 
-### Cerrar la partida
+### Lo que v7 se llevó
 
-La táctica 0 es la única que no mira el tablero: mira el marcador. Morir
-**termina la partida en el acto** —las 36 muertes registradas son, las 36, el
-último evento de su archivo, con `remaining_moves` todavía en los cientos— y
-mueve el margen 1500 puntos. O sea que una ventaja de más de 1500 ya es una
-partida ganada, y la jugada que la cobra es la que nos mata.
+Acá había una táctica, `CloseOutStrategy`, que ocupaba el lugar 0 de la lista
+y ganaba partidas **chocando a propósito**. Tenía sentido con las reglas de
+entonces: una muerte cortaba la partida y movía el marcador 1500, así que una
+ventaja mayor que eso ya era una victoria terminada y lo único que faltaba era
+cobrarla. Medía 62,7% contra una copia de sí misma sin la regla, sobre 300
+partidas, y convertía 52 de 108 derrotas registradas.
 
-Es como gana `rivaluno`, y hasta donde muestran los logs no gana de
-ninguna otra manera: en las **veinte** partidas que nos sacó muriéndose iba
-ganando por entre 1597 y 3154, y en las veinte tenía jugada legal disponible.
-Diez de esas veinte son los logs nuevos de `logs/training data`.
+**v7 (7/10/2026) le sacó las tres patas de una vez**: chocar no corta la
+partida, no le paga nada al rival, y encima nos vacía el puntaje la primera
+vez ([reglas-del-juego.md](reglas-del-juego.md#v7-chocar-ya-no-termina-la-partida)).
+De ser la mejor jugada del tablero pasó a ser la peor. La táctica está
+borrada, no apagada, y con ella se fue la casilla que la elegía en la pantalla
+inicial.
 
-Nosotros no lo hicimos nunca. En **52 de las 108** partidas de
-`logs/training data` nuestra ventaja pasó los 1500 en algún momento y seguimos
-jugando hasta perderla, algunas desde alturas absurdas: +17550, +16894,
-+14797. No son partidas que se nos escaparon por poco, son partidas
-terminadas que devolvimos.
+Se fue también el horizonte acotado del término de multiplicador, que vivía de
+la misma premisa: si la partida terminaba en un margen de 1500, un escalón
+sólo multiplicaba las mordidas de acá a ahí. No termina ahí, así que el
+horizonte volvió a ser `moves_left` —ahora 200 jugadas por lado, no 150.
 
-Contando sobre las 281 partidas registradas, y con la salvedad grande de que
-es un contrafáctico —los dos bots jugarían distinto— la aritmética queda así:
-
-| | Récord |
-| --- | --- |
-| Lo que pasó | 173-108, **61,6%** |
-| Si sólo cerramos nosotros | 225-56, **80,1%** |
-| Si cierran los dos (gana el primero que cruza) | 145-136, 51,6% |
-| Si sólo cierran ellos | 122-159, **43,4%** |
-
-La última fila es la que obliga: la regla no es sólo una oportunidad, es una
-defensa. En 51 de nuestras 173 victorias el rival cruzó los 1500 antes que
-nosotros y no lo cobró. El día que lo cobren, esas 51 son derrotas.
-
-La forma de cobrarla es **darse la vuelta y chocar contra el propio cuerpo**.
-La celda de atrás de la cabeza es el cuello: está siempre —un cuerpo es
-contiguo, así que la celda que sigue a la cabeza la toca— y está ocupada por
-definición, que es toda la regla que mata. No depende de dónde estemos parados
-ni de lo que haga el rival.
-
-Las otras tres maneras de morir son peores, cada una por su motivo, y quedan
-sólo como reserva para una cabeza sin cuerpo detrás:
-
-- **La punta de la propia cola** es la única celda del cuerpo que podría no
-  matar: si el servidor permite seguir la celda que la cola libera en ese mismo
-  turno —la duda que [reglas-del-juego.md](reglas-del-juego.md) deja abierta, y
-  que 17.861 oportunidades registradas no resuelven— perderíamos la jugada
-  justo en el momento en que la partida estaba ganada. Por eso apuntar "a la
-  cola" tiene que querer decir el cuello: es el mismo cuerpo y sólo una de las
-  dos es segura.
-- **Salir del tablero** también mata, y era lo que este orden prefería antes,
-  pero sólo está disponible pegados a un borde.
-- **El cuerpo del rival** mata y necesita tenerlo al lado.
-- El **`#` no es una forma de morir**: cobra 500 y deja la serpiente donde
-  estaba, así que no puede terminar nada.
-
-Los logs no pueden arbitrar el orden: el tablero del `game_over` muestra la
-cabeza de la serpiente muerta exactamente donde la dejó el turno anterior, así
-que ninguna de las 40 muertes registradas dice sobre qué celda se pisó. Se
-apoya en la regla como la escribe
-[reglas-del-juego.md](reglas-del-juego.md) y como la aplica
-[`training/arena.py`](../training/arena.py): una cabeza sobre una celda ocupada
-muere.
-
-Sobre las **262 posiciones registradas** en las que nuestra ventaja pasó los
-1500, el bot se da la vuelta contra su propio cuerpo en **las 262**, y en
-ninguna cae sobre la punta de la cola.
-
-Lo que cambia más allá de las victorias gratis: **la partida ya no se decide
-en `remaining_moves == 0`**. Se decide en cuanto alguno saca 1500 de ventaja.
-Es una carrera a un margen.
-
-La táctica se puede apagar desde la pantalla inicial —la casilla *End the match
-on a 1500-point lead*, ver [desarrollo.md](desarrollo.md#al-arrancar)— y con
-ella apagada el bot juega cada partida hasta la última jugada. No es un modo de
-depuración: son dos maneras distintas de jugar el mismo tablero, y la de abajo
-es la que mide `blind` en todas las tablas de esta sección.
-
-#### Lo que midió
-
-Control: **el mismo bot con el cierre apagado** (`blind`, un
-`close_out_cushion` inalcanzable), código idéntico y misma profundidad, ciego
-nada más que a esta regla. Lados alternados.
-
-| Rival | Partidas | Victorias | Margen | Comida | Muertes |
-| --- | --- | --- | --- | --- | --- |
-| `blind`, semilla 1000 | 20 | 95,0% | +614 | 3,3 vs 2,5 | 19 / 0 |
-| `blind`, semilla 2000 | 100 | **82,0%** | **−1311** | 3,4 vs 3,2 | 83 / 3 |
-| `tactical-closer`, semilla 1000 | 100 | 54,0% | +71 | 1,6 vs 1,6 | 53 / 47 |
-| `greedy-closer`, semilla 1000 | 100 | 87,0% | +1169 | 1,6 vs 3,5 | 86 / 14 |
-
-Y sobre los tableros reales: de las **52 posiciones registradas** en
-`logs/training data` en las que nuestra ventaja pasó los 1500, el bot ahora
-cierra la partida en **las 52**. Sobre 400 turnos muestreados por debajo de la
-línea no elige una jugada mortal ni una vez.
-
-Hay que leer la columna del margen con cuidado, porque **empeora a propósito**.
-Cerrar cobra `ventaja − 1500`, que suele ser poca cosa; las partidas que
-igual se pierden se pierden por mucho. O sea que el margen promedio baja
-mientras las victorias suben 30 puntos. Si el campeonato se ordenara por
-puntos y no por partidas ganadas, esta regla estaría mal; como se ordena por
-partidas, es la jugada.
-
-La fila del espejo es la tranquilizadora: contra una copia de sí mismo que
-también cierra, el bot mide 54,0%, o sea nada —que es lo que tiene que medir
-un espejo—. Las 53/47 muertes son las dos copias cobrando; el `food 1,6 vs
-1,6` dice lo demás: **con los dos lados cerrando, la partida se acaba después
-de un par de mordidas**. Lo que se juega ahora es la apertura.
-
-La fila del `greedy-closer` contesta de paso una pregunta que abrían los logs
-nuevos. Contra `rivaluno` nos llevamos 61 pickups contra 38 y 19 mordidas
-contra 33, y perdimos las diez: parecía que el término de multiplicador estaba
-inflado —un multiplicador se paga sobre las mordidas que vienen después, y una
-partida que termina a los 1500 de margen tiene muchas menos de las que
-`moves_left` promete—. Contra un `greedy` que también cierra pasa exactamente
-lo mismo y ganamos 87 de 100: `food 1,6 vs 3,5`, `X 5,1 vs 0,3`. **El
-multiplicador no es el camino lento a los 1500, es el rápido**, porque una
-sola mordida a x5 ya cruza la línea. El peso se queda donde estaba; queda
-`pickups-half` y `pickups-none` en el arena para barrerlo en serio, que es lo
-que todavía falta.
+Lo que queda en su lugar es un modelo de riesgo y no una táctica:
+[`game/crash.py`](../game/crash.py) dice qué cuesta un choque, y cuesta cosas
+distintas en cada posición. Ver
+[Lo que cuesta chocar](#lo-que-cuesta-chocar) más abajo.
 
 ### Los umbrales de ataque, y por qué son 1.0
 
@@ -290,69 +194,34 @@ Un bolsillo con menos celdas libres que celdas tiene nuestro cuerpo se puntúa
 como la muerte que es, escalado por qué tan cerca estuvo de alcanzar, para que
 un bolsillo casi suficiente igual sea mejor que chocar contra una pared.
 
-### Lo que cuesta morir, y por qué no son 1500
+### Lo que cuesta chocar
 
-`DEATH_SCORE = -1500` es lo que se mueve el marcador: 500 de multa y 1000 al
-que sobrevive. Eso era **casi todo** el costo cuando una comida valía 100 —una
-muerte eran quince comidas— y dejó de serlo con v4: a x10 una mordida paga
-4550 y los 1500 son un tercio de una. Tasada así, la búsqueda cambia la vida
-del bot por un dígito y **tiene razón en la cuenta**, porque nadie le está
-cobrando la parte que importa: morir además entrega todas las mordidas que
-faltaban.
+Ya no es un número. Hasta v6 era `DEATH_SCORE = -1500` —500 de multa y 1000 al
+que sobrevivía— más todas las mordidas que la partida tenía por delante, que
+es la parte que el número plano no veía y que importaba bastante más que él.
 
-Se ve en los replays. Las tres muertes que se miraron tienen la misma forma:
-229, 230, 230, 229 celdas libres... y 1. El espacio no da ningún gradiente
-hasta que ya es tarde, así que lo único que podía frenar al bot era que morir
-costara lo que cuesta.
+Desde v7 un choque no termina nada, así que no hay partida que perder: hay una
+jugada perdida y tres celdas de largo. Lo que sí cuesta son dos cosas, y
+ninguna es constante ([`game/crash.py`](../game/crash.py)):
 
-`_death_score` cobra el swing **más el resto de la partida**, con la misma
-cuenta con la que `_remaining_food` tasa un escalón de multiplicador, y por
-nuestro propio multiplicador. Se achica sola a medida que se acaba el juego,
-que es lo correcto: morir en la última jugada sí cuesta nada más que 1500.
+- **El puntaje.** El primer choque de la partida se lo lleva entero; los
+  siguientes, 500. O sea que el mismo choque es casi gratis para un bot que no
+  tiene nada guardado y ruinoso para uno que va ganando — que es exactamente
+  la forma correcta, y la contraria a la de una multa plana.
+- **La cola.** Todo lo que pasa de la tercera celda se convierte en comida que
+  el rival puede comer, a 100 la celda por **el multiplicador de ellos**. Una
+  serpiente larga que choca le regala un reguero que vale más que varios
+  dígitos.
 
-Medido contra `hungry`, 100 partidas por semilla, tres semillas, cambiando
-sólo esto:
+`_crash_score` es esa cuenta y `_their_crash_value` es la misma vista del otro
+lado: lo que vale que choquen ellos, que ya no es un +1000 sino lo que pierden
+más la cola que nos dejan.
 
-| | Victorias | Margen | **Muertes (nuestras/suyas)** | Comida |
-| --- | --- | --- | --- | --- |
-| `-1500` plano | 50 / 54 / 47% | -576 / +188 / -189 | **16/12, 25/8, 17/10** | 6,3 |
-| Con el resto de la partida | 54 / 53 / 49% | +316 / +561 / -1538 | **4/1, 1/4, 7/5** | 7,2 |
-
-**Nuestras muertes pasan de 58 a 12 sobre 300 partidas**, en las tres semillas,
-y encima el bot come *más* (7,2 contra 6,3): no se volvió miedoso, dejó de
-regalarse.
-
-Contra los demás rivales, con control propio y dos semillas, pasa lo mismo y
-con la misma limitación:
-
-| Rival | Victorias | Margen | Muertes |
-| --- | --- | --- | --- |
-| `farmer` s700, plano | 93,3% | +16451 | 8 / 3 |
-| `farmer` s700, nuevo | 93,3% | **+19889** | **3 / 3** |
-| `blind` s1500, plano | 92,0% | +15412 | 3 / 7 |
-| `blind` s1500, nuevo | 92,0% | +15850 | **0 / 2** |
-
-Hay que decirlo con todas las letras: **el porcentaje de victorias no se
-mueve.** Ni contra `hungry` (52,0% contra 50,3%, adentro del ruido), ni contra
-`farmer`, ni contra `blind`, donde da idéntico. Lo que mejora —y mejora en las
-seis comparaciones, sin una sola excepción— son las muertes, las mordidas y el
-margen. El cambio se cobra en partidas que ya ganábamos, no dando vuelta las
-que perdíamos.
-
-Se queda igual, por dos razones: el `-1500` plano es **incorrecto** bajo v4 y
-no un parámetro a gusto; y morir menos es condición para cualquier cosa que
-venga después. Pero no es todavía el cambio que gana partidas.
-
-Es la tercera vez que este archivo tropieza con la misma piedra: **un término
-que tasa el evento inmediato e ignora el futuro que destruye**. Primero fue
-acercarse a un pickup sin acreditar tenerlo, después ceder los dos pickups
-cuando el rival sólo puede llevarse uno, y ahora cobrar la muerte al precio
-del marcador y no al de la partida que queda.
-
-El territorio pesa porque la comida aparece en una celda libre al azar: a lo
-largo de una partida, la porción de comida que le toca a una serpiente es
-aproximadamente su porción del tablero medida así. No es un desempate
-decorativo.
+Dos consecuencias que invierten razonamientos viejos de este archivo. Un
+bolsillo más chico que el cuerpo **ya no es una muerte diferida**: es un choque
+diferido, y el choque es además la salida, porque volver a tres celdas libera a
+una serpiente que no entra en ningún lado. Y quedarse sin jugadas legales
+tampoco termina nada: `_our_best` lo puntúa como el choque que fuerza.
 
 ### La carrera por la ventana de dígitos
 
@@ -530,140 +399,27 @@ tercio de las jugadas se va en pickups, entre mordida y mordida pasa la mitad
 más de tiempo. Con 15,0 el término prometía un 45% más de mordidas futuras de
 las que hay.
 
-#### Cuántas mordidas quedan de verdad
+#### El horizonte, y el rodeo que dio
 
-`moves_left` dejó de ser el horizonte el día que la partida empezó a
-terminarse en un margen de 1500 puntos y no en `remaining_moves == 0` (ver
-[Cerrar la partida](#cerrar-la-partida)). Un escalón de multiplicador se cobra
-sobre las mordidas que vienen **después**, y si la partida se termina a las 60
-jugadas no hay 150 por delante que multiplicar.
+El término se tasa contra `moves_left`, y conviene dejar anotado el rodeo
+porque la lección no es sobre este número sino sobre medir contra una regla
+que se va a mover.
 
-Las 13 partidas registradas el 26/09 —doce de ellas cerradas por el rival, ya
-lo hacen `rivaluno` *y* `rivaldos`— lo dicen sin ambigüedad:
+Entre el 26/09 y el 07/10 el horizonte **no** fue `moves_left`. Bajo v6 la
+partida terminaba en cuanto alguien sacaba 1500 de ventaja y se mataba para
+cobrarla, así que un escalón de multiplicador sólo multiplicaba las mordidas
+de acá hasta ahí —unas 60 jugadas, no 150—. Los logs del 26/09 lo pedían a
+gritos: 6 mordidas nuestras contra 32, tomando *más* pickups que el rival, y
+una partida que llegó a **x15 con cero puntos de comida**. El horizonte
+acotado lo corrigió y midió 62,7% sobre 300 partidas contra el control.
 
-| | Nosotros | Ellos |
-| --- | --- | --- |
-| Mordidas | **6** | **32** |
-| Puntos de comida | 4.500 | **32.600** |
-| Pickups | **75** | 62 |
-| Puntos de pickup | 3.750 | 3.100 |
+v7 borró la premisa: ya no se termina en un margen, se terminan las 400
+jugadas. El horizonte volvió a `moves_left`, que ahora son 200 por lado.
 
-785 jugadas propias, 60 por partida. **Tomamos más pickups que ellos y
-comimos una quinta parte de los dígitos.** En 8 de las 13 el bot no sacó un
-solo punto de comida, y una de ellas llegó a **x15 con cero puntos de
-comida**: quince veces nada. Y nuestra ventaja no pasó de 1500 ni una vez
-—máximo 753—, así que la regla de cierre nunca tuvo nada que cobrar.
-
-La causa es aritmética. Con `moves_left = 140` el término tasaba un `X` encima
-en 4.084 puntos, **el mismo número a x1 que a x8**, contra una mordida que paga
-455 a x1. A x8 la mordida paga 3.640 y el pickup seguía valiendo más. Con esos
-precios el bot hace exactamente lo que hizo.
-
-Lo que la regla nueva rompió es la premisa que
-[`game/search.py`](../game/search.py) tenía escrita con todas las letras: que
-un escalón vale lo mismo desde cualquier altura, porque el multiplicador es
-lineal y lo único que importa es cuánta partida queda. Sigue siendo lineal. Lo
-que ya no es cierto es que la partida que queda no dependa del multiplicador:
-**cuanto más alto, antes se llega a los 1500 y menos mordidas quedan para
-multiplicar.** Los escalones se vuelven decrecientes.
-
-`_moves_until_decided` es esa cuenta. A la tasa del propio término —una mordida
-de `AVERAGE_BITE_POINTS` cada `TURNS_PER_BITE` jugadas, por el multiplicador de
-cada lado— cuánto tarda cada uno en sacar los 1500 que faltan, y se toma el
-menor de los dos (cualquiera puede terminarla) contra `moves_left`, que sigue
-siendo techo. Al empezar la partida da 72 jugadas y no 150; a x5 da 14.
-
-Los precios quedan así, todos en las unidades que suma `_terms` —o sea con
-`PICKUP_WEIGHT` ya aplicado—, sobre un tablero abierto, empatados y con 140
-jugadas por delante. "Pickup encima" es un `X` a cero pasos, sin descontar:
-
-| Multiplicador | Horizonte | Escalón | Pickup encima | Mordida | Pickup, antes |
-| --- | --- | --- | --- | --- | --- |
-| x1 | 71,9 | 1031 | 1100 | 455 | 4084 |
-| x2 | 36,0 | 344 | 412 | 910 | 4084 |
-| x3 | 24,0 | 172 | 241 | 1365 | 4084 |
-| x5 | 14,4 | 69 | 137 | 2275 | 4084 |
-| x8 | 9,0 | 29 | 97 | 3640 | 4084 |
-
-El primer pickup sigue valiendo más que una mordida, y tiene que ser así: a x1
-un escalón multiplica toda la partida, y tasar los pickups en cero ya se midió
-una vez y costó 2.404 puntos por partida. Del segundo en adelante gana el
-dígito, cada vez por más.
-
-Dos cosas que se cuidaron, porque son las dos formas de arruinar esto:
-
-- **La promesa es la diferencia, no el valor.** `_pickup_value` promete
-  `50 + (lo que valdría un escalón más − lo que vale el que tenemos)`, no
-  `50 + un escalón`. Si prometiera el valor absoluto, a x5 pararse al lado
-  valdría **más del triple** que tomarlo, y el bot volvería a dar vueltas
-  alrededor de un `X` sin tocarlo — la piedra con la que este archivo ya
-  tropezó tres veces.
-  Tomándolo se cobra exactamente la promesa sin descontar, así que tomar
-  siempre gana, y ahora **por construcción** y no porque el escalón sea
-  constante.
-- **`_death_score` no usa este horizonte.** Sigue con `moves_left`. Morir no
-  cuesta "las mordidas que faltaban" sino la partida entera, y eso no se
-  achica porque la partida termine antes; acortarlo ahí sería abaratar la
-  muerte, que es justo lo que costó 58 muertes cada 300 partidas la última vez
-  ([Lo que cuesta morir](#lo-que-cuesta-morir-y-por-qué-no-son-1500)).
-
-El `lead` viaja en `Position` pero **no se actualiza ply a ply**, aunque la
-búsqueda sabe perfectamente lo que paga cada jugada. Es a propósito: es un dato
-de la partida, y mantenerlo quieto es lo que deja a `_held_multiplier` valiendo
-el mismo número en todas las hojas, que es la propiedad que sostiene el punto
-anterior.
-
-##### Lo que midió
-
-Control: **el mismo bot tasando contra `moves_left`** (`unbounded`), mismo
-código, mismo cierre, ciego nada más que a esto.
-
-| Rival | Partidas | Victorias | Margen | Comida | Pickups |
-| --- | --- | --- | --- | --- | --- |
-| `unbounded`, semilla 1000 | 100 | **67,0%** | +298 | **2,4 vs 1,2** | 4,0 vs 5,3 |
-| `unbounded`, semilla 2000 | 100 | **60,0%** | +11 | **2,5 vs 1,4** | 3,6 vs 5,3 |
-| `unbounded`, semilla 3000 | 100 | **61,0%** | +51 | **2,4 vs 1,4** | 3,6 vs 5,2 |
-| **promedio** | 300 | **62,7%** | +120 | 2,4 vs 1,3 | 3,7 vs 5,3 |
-
-Las columnas que importan son las dos últimas, y son iguales en las tres
-semillas: comemos **casi el doble de dígitos** y tomamos **menos** pickups que
-el control. Es el cambio de conducta que pedían los logs, y las victorias lo
-siguen en las tres, sin una excepción.
-
-El margen no dice gran cosa acá (+298, +11, +51) y es esperable: desde la regla
-de cierre las victorias se cobran por poco y el margen dejó de ser la métrica
-menos ruidosa que era. Las victorias son la métrica.
-
-Una corrida previa de 12 partidas midió 75,0%, ocho puntos más que la de 100 de
-la misma semilla. Queda anotada como recordatorio: doce partidas tienen un
-error estándar de catorce puntos.
-
-Y sobre los 784 turnos reales del 26/09, replayeados uno por uno: el bot nuevo
-se acerca al dígito comestible el **69,8%** de las veces contra el 60,2% del
-viejo, y se acerca a un pickup el 82,9% contra el 94,0%.
-
-El costo por turno no se movió: 68,4 ms de promedio contra 69,0 ms del control
-sobre esos mismos turnos.
-
-##### Y que no rompió nada
-
-El riesgo de este cambio es abaratar los pickups de más, que ya se midió una
-vez y costó 2.404 puntos por partida. `farmer` es el rival que los disputa, así
-que es ahí donde se vería:
-
-| Rival | Partidas | Victorias | Margen | Comida | Pickups |
-| --- | --- | --- | --- | --- | --- |
-| `farmer`, semilla 1000 | 60 | **100%** | +1089 | 2,7 vs 1,0 | 4,6 vs 5,9 |
-| `greedy`, semilla 1000 | 60 | 98,3% | +865 | 2,6 vs 2,7 | 2,9 vs 0,3 |
-
-60-0 contra `farmer` **tomando menos pickups que él** (4,6 contra 5,9), que es
-la prueba que había que pasar: el bot le cede pickups y le gana igual, porque
-llega antes a los 1500. Contra `greedy` queda donde estaba.
-
-Los márgenes de estas dos filas no son comparables con los de las mismas
-partidas en [Dónde está el bot hoy](#dónde-está-el-bot-hoy) (+29869, +19889):
-ésos se midieron antes de la regla de cierre, con partidas que llegaban al
-final. Ahora se cobran a `ventaja − 1500` y son chicos por definición.
+Lo que sobrevive del episodio es la forma del error, que este archivo ya
+cometió tres veces de otras maneras: **un término que tasa contra un futuro
+que no va a pasar**. Y una nota de método — el cambio estaba bien medido y
+duró once días, porque lo que cambió no fue la medición sino el juego.
 
 ### Los dígitos ajenos son paredes
 
