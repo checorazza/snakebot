@@ -3,15 +3,15 @@ import io
 import random
 import unittest
 
+from game.crash import LOSS_FLOOR
 from game.direction import Direction
 from game.sequence import following, window_start
 from training.arena import (
-    DEATH_PENALTY,
     FOOD_ON_BOARD,
     MAX_SIDE,
     MIN_SIDE,
-    SURVIVOR_BONUS,
     TOTAL_MOVES,
+    TURN_POINTS,
     GameResult,
     MatchResult,
     SnakeGame,
@@ -205,15 +205,16 @@ class SnakeGameMoveTest(unittest.TestCase):
         self.assertNotIn((2, 2), game.food)
         self.assertEqual(game.wanted, 2)
 
-    def test_walking_off_the_board_kills(self):
+    def test_walking_off_the_board_crashes_without_ending_the_game(self):
         game = _game()
 
         game.apply("A", Direction.UP)  # row 1 -> row 0
         game.apply("A", Direction.UP)  # row 0 -> off the top edge
 
-        self.assertEqual(game.dead, "A")
+        self.assertIsNone(game.dead)
+        self.assertEqual(game.crashes["A"], 1)
 
-    def test_the_edge_that_kills_follows_the_dealt_width(self):
+    def test_the_edge_that_crashes_follows_the_dealt_width(self):
         # A narrow board's right-hand wall arrives sooner than a wide
         # one's -- nothing here may assume 15 columns.
         game = _game(rows=12, cols=12)
@@ -222,21 +223,107 @@ class SnakeGameMoveTest(unittest.TestCase):
         for _ in range(12):
             game.apply("A", Direction.RIGHT)
 
-        self.assertEqual(game.dead, "A")
+        self.assertGreater(game.crashes["A"], 0)
 
-    def test_walking_into_a_body_kills(self):
+    def test_walking_into_a_body_crashes(self):
         game = _game()
 
         game.apply("A", Direction.LEFT)  # straight back into our own neck
 
-        self.assertEqual(game.dead, "A")
+        self.assertEqual(game.crashes["A"], 1)
+        self.assertIsNone(game.dead)
 
-    def test_walking_into_the_opponent_kills(self):
+    def test_walking_into_the_opponent_crashes(self):
         game = _game()
         game.bodies["B"] = [(2, 2), (2, 3), (2, 4)]
 
         game.apply("A", Direction.DOWN)
 
+        self.assertEqual(game.crashes["A"], 1)
+
+    def test_a_crash_leaves_the_snake_exactly_where_it_was(self):
+        game = _game()
+        before = list(game.bodies["A"])
+
+        game.apply("A", Direction.LEFT)
+
+        self.assertEqual(game.bodies["A"], before)
+
+    def test_the_first_crash_wipes_the_score_and_the_next_costs_five_hundred(self):
+        game = _game()
+        game.scores["A"] = 1200
+
+        game.apply("A", Direction.LEFT)
+        self.assertEqual(game.scores["A"], 0)
+
+        game.scores["A"] = 400
+        game.apply("A", Direction.LEFT)
+        self.assertEqual(game.scores["A"], -100)
+
+    def test_crashing_on_a_score_of_zero_still_costs_the_five_hundred(self):
+        # Crashing is never a way to clear a debt, and it still spends
+        # the one-off.
+        game = _game()
+        game.scores["A"] = 0
+
+        game.apply("A", Direction.LEFT)
+
+        self.assertEqual(game.scores["A"], -500)
+        self.assertEqual(game.crashes["A"], 1)
+
+    def test_the_tail_past_three_cells_becomes_food_for_the_other_side(self):
+        game = _game()
+        game.bodies["A"] = [(5, c) for c in range(5, -1, -1)]  # six cells
+        game.tail_food.clear()
+
+        game.apply("A", Direction.LEFT)  # back into its own neck
+
+        self.assertEqual(len(game.bodies["A"]), 3)
+        self.assertEqual(len(game.tail_food), 3)
+        self.assertEqual(set(game.tail_food.values()), {"B"})
+
+    def test_a_three_cell_snake_has_no_tail_to_lose(self):
+        game = _game()
+
+        game.apply("A", Direction.LEFT)
+
+        self.assertEqual(game.tail_food, {})
+
+    def test_the_opponent_eats_the_shed_tail_for_a_hundred_and_grows(self):
+        game = _game(rows=12, cols=12)
+        game.food = {}
+        game.bodies["B"] = [(5, 5), (5, 6), (5, 7)]
+        game.tail_food = {(5, 4): "B"}
+        game.multipliers["B"] = 3
+        game.scores["B"] = 0
+
+        game.apply("B", Direction.LEFT)
+
+        self.assertEqual(game.scores["B"], 300)
+        self.assertEqual(len(game.bodies["B"]), 4)
+        self.assertEqual(game.tail_food, {})
+
+    def test_the_snake_that_shed_it_only_wipes_it(self):
+        game = _game(rows=12, cols=12)
+        game.food = {}
+        game.bodies["A"] = [(5, 5), (5, 6), (5, 7)]
+        game.tail_food = {(5, 4): "B"}  # A shed this, so only B may eat it
+        game.scores["A"] = 0
+
+        game.apply("A", Direction.LEFT)
+
+        self.assertEqual(game.scores["A"], TURN_POINTS)
+        self.assertEqual(len(game.bodies["A"]), 3)
+        self.assertEqual(game.tail_food, {})
+
+    def test_falling_past_the_floor_ends_the_match(self):
+        game = _game()
+        game.scores["A"] = -2100
+        game.crashes["A"] = 1  # so the next one is a flat 500
+
+        game.apply("A", Direction.LEFT)
+
+        self.assertEqual(game.scores["A"], -2600)
         self.assertEqual(game.dead, "A")
 
 
@@ -252,16 +339,20 @@ class PlayTest(unittest.TestCase):
         self.assertEqual(result.winner, "tie")
         self.assertGreaterEqual(result.scores["A"], TOTAL_MOVES // 2)
 
-    def test_dying_pays_the_penalty_to_one_side_and_the_bonus_to_the_other(self):
-        suicide = _Fixed(Direction.LEFT)  # A's first move walks into its own neck
+    def test_crashing_over_and_over_eventually_ends_it_at_the_floor(self):
+        # Every move walks into its own neck. v7 pays nothing to the other
+        # side for it, so B's score is just its own turns; A's falls 500 a
+        # crash (after the first, which has nothing to wipe) until it
+        # passes `game.crash.LOSS_FLOOR`.
+        suicide = _Fixed(Direction.LEFT)
         loop = (Direction.DOWN, Direction.RIGHT, Direction.UP, Direction.LEFT)
 
         result = play({"A": suicide, "B": _Fixed(*loop)}, seed=1)
 
         self.assertEqual(result.dead, "A")
         self.assertEqual(result.winner, "B")
-        self.assertEqual(result.scores["A"], DEATH_PENALTY)
-        self.assertEqual(result.scores["B"], SURVIVOR_BONUS)
+        self.assertLess(result.scores["A"], LOSS_FLOOR)
+        self.assertGreater(result.scores["B"], 0)
 
     def test_food_is_reported_as_growth_over_the_starting_length(self):
         loop = (Direction.DOWN, Direction.RIGHT, Direction.UP, Direction.LEFT)

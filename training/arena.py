@@ -22,8 +22,8 @@ challenge documentation, which doesn't spell the Snake variant out:
   (13,12) seen in the logs; on other shapes it is the same arrangement
   rotated 180 degrees, which is an assumption -- no non-square match has
   been logged yet.
-* 300 moves in total, played **alternately**: A moves at
-  `remaining_moves` 300, B at 299, A at 298, and so on -- 150 each. That
+* 400 moves in total, played **alternately**: A moves at
+  `remaining_moves` 400, B at 399, A at 398, and so on -- 200 each. That
   the sides alternate rather than move at once is the whole reason
   `game.safety`'s contested cells matter: the opponent always answers our
   move before we get another one.
@@ -72,15 +72,17 @@ from game.sequence import (
     following,
     score_for,
 )
+from game.board import TAIL_FOOD
 from game.state import TurnState
-from game.walls import MAX_WALL, WALL_PENALTY, shrunk
-from training.camper import CamperStrategy, make_dawdler, make_farmer, make_hoverer
-from training.closer import (
-    blind_to_close_outs,
-    closing,
-    unbounded_horizon,
-    weighing_pickups,
+from game.crash import (
+    TAIL_FOOD_POINTS,
+    is_lost,
+    kept,
+    score_after_crash,
+    shed,
 )
+from game.walls import MAX_WALL, shrunk
+from training.camper import CamperStrategy, make_dawdler, make_farmer, make_hoverer
 
 # Each dimension is drawn independently per match, so games are played on
 # tall boards, wide boards and square ones in the proportions the real
@@ -101,11 +103,15 @@ def following_n(digit: int, times: int) -> int:
     return digit
 
 
-TOTAL_MOVES = 300
+TOTAL_MOVES = 400  # v7, 7 Oct 2026: 200 moves a side, up from 150
 
 TURN_POINTS = 1
-DEATH_PENALTY = -500
-SURVIVOR_BONUS = 1000
+# v7 (7 Oct 2026) retired both of these. A crash pays the dead snake's
+# penalty out of its own score as it happens -- all of it the first time,
+# 500 after (`game.crash`) -- and pays the survivor nothing at all. They
+# are kept only so the tests that pinned the old numbers can say so.
+DEATH_PENALTY = -500  # superseded: see game.crash.LATER_CRASH
+SURVIVOR_BONUS = 0  # v7: the opponent gets nothing for your crash
 
 SIDES = ("A", "B")
 _OTHER = {"A": "B", "B": "A"}
@@ -119,14 +125,6 @@ STRATEGIES = {
     "dawdler": make_dawdler,
     "hoverer": make_hoverer,
     "farmer": make_farmer,  # the v4 opponent that wins on multiplier
-    # The v5 habit, and the control for it -- see `training/closer.py`.
-    "blind": blind_to_close_outs,
-    "greedy-closer": closing(GreedyStrategy),
-    "farmer-closer": closing(make_farmer),
-    "tactical-closer": closing(blind_to_close_outs),
-    "unbounded": unbounded_horizon,
-    "pickups-half": weighing_pickups(0.69),
-    "pickups-none": weighing_pickups(0.0),
 }
 
 
@@ -143,6 +141,14 @@ class SnakeGame:
     food: dict[tuple[int, int], int] = field(default_factory=dict)
     pickups: set[tuple[int, int]] = field(default_factory=set)
     walls: set[tuple[int, int]] = field(default_factory=set)
+    # Shed tails (v7), mapped to the side allowed to eat each cell --
+    # which is never the side that dropped it (`game.crash`).
+    tail_food: dict[tuple[int, int], str] = field(default_factory=dict)
+    # How often each side has crashed: the first one costs a whole score.
+    crashes: dict[str, int] = field(default_factory=lambda: {"A": 0, "B": 0})
+    # Digits taken. Length stopped being a proxy for this under v7: tail
+    # food grows a snake without being a digit, and a crash shortens one.
+    bites: dict[str, int] = field(default_factory=lambda: {"A": 0, "B": 0})
     # Both sides move before the wall shrinks, so the shrink is owed once
     # per round rather than once per move.
     _moved_this_round: int = 0
@@ -192,6 +198,8 @@ class SnakeGame:
             grid[row][col] = PICKUP_MARKER
         for row, col in self.walls:
             grid[row][col] = WALL_MARKER
+        for (row, col), owner in self.tail_food.items():
+            grid[row][col] = TAIL_FOOD[owner]
 
     def state_for(self, side: str) -> TurnState:
         return TurnState.from_event_data(
@@ -210,19 +218,30 @@ class SnakeGame:
         )
 
     def apply(self, side: str, direction: Direction) -> None:
-        """Move `side` one step, killing it if that step is illegal."""
+        """Move `side` one step, or crash it if that step is illegal."""
         body = self.bodies[side]
         head = step(body[0], direction)
-        if head in self.walls:
-            # 500 points and the snake stays exactly where it is. Not a
-            # death, and the game goes on -- see game/walls.py.
-            self.scores[side] += WALL_PENALTY
-        elif self._is_fatal(head):
-            self.dead = side
-            return
+        if self._crashes(head):
+            self._crash(side)
         else:
             self._advance(side, body, head)
         self._round_passed()
+
+    def _crash(self, side: str) -> None:
+        """v7: the snake stays put, sheds everything past its third cell
+        as food for the other one, and pays with its score -- all of it
+        the first time, 500 after that. Nothing is paid to the opponent
+        and the match carries on (`game.crash`)."""
+        body = self.bodies[side]
+        for cell in shed(tuple(body)):
+            self.tail_food[cell] = _OTHER[side]
+        self.bodies[side] = list(kept(tuple(body)))
+        self.scores[side] = score_after_crash(
+            self.scores[side], first=self.crashes[side] == 0
+        )
+        self.crashes[side] += 1
+        if is_lost(self.scores[side]):
+            self.dead = side
 
     def _round_passed(self) -> None:
         """The wall shrinks once both players have had their move."""
@@ -234,9 +253,15 @@ class SnakeGame:
         if not self.walls:
             self._place_wall()
 
-    def _is_fatal(self, head: tuple[int, int]) -> bool:
+    def _crashes(self, head: tuple[int, int]) -> bool:
+        """Off the board, into a body, or into the `#`. Since v7 the wall
+        is one of the four rather than a case of its own."""
         row, col = head
-        return not (0 <= row < self.rows and 0 <= col < self.cols) or head in self.occupied
+        return (
+            not (0 <= row < self.rows and 0 <= col < self.cols)
+            or head in self.occupied
+            or head in self.walls
+        )
 
     def _advance(self, side: str, body: list[tuple[int, int]], head: tuple[int, int]) -> None:
         if head in self.pickups:
@@ -248,6 +273,9 @@ class SnakeGame:
             self.pickups.discard(head)
             self._place_pickup()
             return
+        if head in self.tail_food:
+            self._take_tail_food(side, body, head)
+            return
         eaten = self.food.get(head)
         self.bodies[side] = [head] + (body[:-1] if eaten is None else body)
         if eaten is None:
@@ -255,13 +283,33 @@ class SnakeGame:
             return
         self.scores[side] += score_for(eaten, self.wanted, self.multipliers[side])
         del self.food[head]
-        if eaten == self.wanted:
-            # the run slides on for both of us, and the digit five places
-            # ahead of the new start turns up somewhere
-            self.wanted = after_eating(eaten, self.wanted)
-            self._place(following_n(self.wanted, FOOD_ON_BOARD - 1))
-        else:
-            self._place(eaten)  # put the same value back somewhere else
+        self._restock(side, eaten)
+
+    def _restock(self, side: str, eaten: int) -> None:
+        """What the board does once `eaten` has been taken off it."""
+        if eaten != self.wanted:
+            self._place(eaten)  # the same value goes back somewhere else
+            return
+        self.bites[side] += 1
+        # v6: every other copy of the digit goes with the one bitten, and
+        # the digit five places ahead turns up in copies of its own. The
+        # run slides on for both of us.
+        self.food = {cell: d for cell, d in self.food.items() if d != eaten}
+        self.wanted = after_eating(eaten, self.wanted)
+        self._place(following_n(self.wanted, FOOD_ON_BOARD - 1))
+
+    def _take_tail_food(
+        self, side: str, body: list[tuple[int, int]], head: tuple[int, int]
+    ) -> None:
+        """A step onto a shed tail. Whose letter is on it decides
+        everything: ours to eat pays 100 at our multiplier and grows us,
+        and our own only wipes off the board -- which is the one way to
+        deny it to them (`game.crash`)."""
+        ours = self.tail_food.pop(head) == side
+        self.bodies[side] = [head] + (body if ours else body[:-1])
+        self.scores[side] += (
+            TAIL_FOOD_POINTS * self.multipliers[side] if ours else TURN_POINTS
+        )
 
     def _draw_snake(self, grid: list[list[str]], side: str) -> None:
         for row, col in self.bodies[side][1:]:
@@ -303,7 +351,9 @@ class SnakeGame:
                 return
 
     def _free_cells(self) -> list[tuple[int, int]]:
-        taken = self.occupied | set(self.food) | self.pickups | self.walls
+        taken = (
+            self.occupied | set(self.food) | self.pickups | self.walls | set(self.tail_food)
+        )
         return [
             (r, c)
             for r in range(self.rows)
@@ -343,8 +393,7 @@ def play(strategies: dict[str, Strategy], seed: int) -> GameResult:
 
 def _result(game: SnakeGame) -> GameResult:
     scores = _final_scores(game)
-    # A pickup doesn't grow the snake, so length still counts bites alone.
-    food = {side: game.length(side) - 3 for side in SIDES}
+    food = dict(game.bites)
     pickups = {side: game.multipliers[side] - FIRST_MULTIPLIER for side in SIDES}
     return GameResult(
         winner=_winner(scores), scores=scores, food=food, pickups=pickups, dead=game.dead
@@ -352,11 +401,15 @@ def _result(game: SnakeGame) -> GameResult:
 
 
 def _final_scores(game: SnakeGame) -> dict[str, int]:
-    scores = dict(game.scores)
-    if game.dead is not None:
-        scores[game.dead] += DEATH_PENALTY
-        scores[_OTHER[game.dead]] += SURVIVOR_BONUS
-    return scores
+    """The scoreboard as it stands.
+
+    Nothing is added here any more. Crashes are paid for as they happen
+    (`SnakeGame._crash`), and v7 removed the two numbers this used to
+    apply: the dead snake's extra 500 and the survivor's 1000. `game.dead`
+    now means only that a side fell past `game.crash.LOSS_FLOOR`, and the
+    loss is already in its score.
+    """
+    return dict(game.scores)
 
 
 def _winner(scores: dict[str, int]) -> str:
