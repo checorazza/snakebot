@@ -60,6 +60,13 @@ WALL_MARKER = "#"
 TAIL_FOOD = {"A": "Ⓐ", "B": "Ⓑ"}  # circled A / circled B
 TAIL_FOOD_MARKERS = tuple(TAIL_FOOD.values())
 
+# Proximity bombs (v8, 14 Oct 2026). Unlike every other marker these are
+# outside the Basic Multilingual Plane -- two UTF-16 units each, three
+# UTF-8 bytes -- which breaks column arithmetic in languages that index
+# strings by unit. Python indexes by code point, so `rows[r][c]` keeps
+# working and nothing here needs to care; `game.bombs` has the rule.
+BOMB_MARKERS = ("💣", "🧨")  # big, small
+
 
 _OTHER_SIDE = {"A": "B", "B": "A"}
 
@@ -116,6 +123,16 @@ class Board:
         """Every cell of the `#` wall. One straight run at a time, so these
         are collinear -- `game.walls` is what reads the shape."""
         return self.find_all(WALL_MARKER)
+
+    def bombs(self) -> dict[tuple[int, int], str]:
+        """Every bomb on the board, mapped to its marker -- which is what
+        says how far it reaches (`game.bombs`).
+
+        Nothing here is blocked: a head can walk onto a bomb's cell and
+        into its blast zone. It simply should not, which is a question
+        for `game.safety` and not for the board.
+        """
+        return {pos: self.at(*pos) for pos in self.find_all(*BOMB_MARKERS)}
 
     def tail_food_positions(self, side: str) -> list[tuple[int, int]]:
         """The shed-tail cells `side` is allowed to eat, which are the
