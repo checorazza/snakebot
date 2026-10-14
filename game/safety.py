@@ -26,6 +26,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from game.board import Board
+from game.bombs import blast_zone, still_armed
 from game.direction import Direction, step
 from game.sequence import FIRST_MULTIPLIER, FIRST_WANTED
 from game.snake import Snake, opponent_snake, own_snake
@@ -67,6 +68,10 @@ class SafetyContext:
     # these cells is walkable by both snakes.
     tail_food: frozenset[tuple[int, int]] = frozenset()
     shed: frozenset[tuple[int, int]] = frozenset()
+    # Cells a head cannot end a move on without a bomb going off (v8).
+    # Not blocked -- walking in is perfectly legal, it just costs the
+    # whole score -- and empty once the bombs expire (`game.bombs`).
+    blast: frozenset[tuple[int, int]] = frozenset()
 
     @property
     def lead(self) -> int:
@@ -79,19 +84,26 @@ class SafetyContext:
         multiplier pickup is never struck off: it is free points and a
         permanent raise, and neither is tail food we are allowed to eat.
 
-        The two costs are not equal. A wrong digit is 500 and the move
-        still happens. A crash is the move not happening at all, plus the
-        tail, plus the score (`game.crash`) -- so crashes are filtered out
-        first and wrong digits only after, and each only while that leaves
-        something to play. Cornered between a body and a 4 we don't want,
-        we take the 4.
+        Three costs, and they are not equal. A wrong digit is 500 and the
+        move still happens. A blast zone is the whole score, and the move
+        still happens (`game.bombs`). A crash is the move not happening
+        at all, plus the tail, plus the score (`game.crash`).
+
+        So crashes go first, then the rest, and each filter applies only
+        while it leaves something to play. Cornered between a body and a
+        4 we don't want, we take the 4.
+
+        The bombs rarely force the issue, and that is the rule's doing
+        rather than luck: nothing edible is ever placed inside a zone, so
+        there is never a reason to be in one. Avoiding them costs no
+        points at all.
         """
         # Empty when every direction crashes, which v7 made a real
         # position rather than a lost one. Callers fall back to an
         # arbitrary direction there and that is not a shrug: every crash
         # costs exactly the same, whatever was hit (`game.crash`).
         standing = self.non_crashing_moves
-        free = [d for d in standing if not self._wrong_bite(d)]
+        free = [d for d in standing if not self._penalised(d)]
         return free or standing
 
     @property
@@ -116,6 +128,22 @@ class SafetyContext:
     def crashing_moves(self) -> list[Direction]:
         """The ones that do crash. Playable, when nothing else is."""
         return [d for d in Direction if self._crashes(d)]
+
+    def _penalised(self, direction: Direction) -> bool:
+        """Whether the move costs 500 or more without being a crash: a
+        digit we may not eat, or a cell inside a bomb's reach."""
+        return self._wrong_bite(direction) or self._in_blast(direction)
+
+    def _in_blast(self, direction: Direction) -> bool:
+        """Whether the move ends the head inside a blast zone. Only the
+        head sets a bomb off, so this is the only place it is asked."""
+        return step(self.me.head, direction) in self.blast
+
+    def blast_free_moves(self) -> list[Direction]:
+        """Safe moves that also stay out of every blast zone, for callers
+        that want to say so explicitly. Same list as `safe_moves` unless
+        the zones are the only thing separating them."""
+        return [d for d in self.safe_moves if not self._in_blast(d)]
 
     def _crashes(self, direction: Direction) -> bool:
         """Whether the move crashes: a body, the edge or the `#`.
@@ -189,6 +217,7 @@ class SafetyContext:
             their_crashed=state.their_crashed,
             tail_food=frozenset(board.tail_food_positions(state.side)),
             shed=frozenset(board.shed_tail_positions(state.side)),
+            blast=blast_zone(board.bombs()) if still_armed(state.remaining_moves) else frozenset(),
         )
 
 
