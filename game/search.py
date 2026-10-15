@@ -66,6 +66,7 @@ from dataclasses import dataclass, replace
 
 from game.bodies import Body, order_body
 from game.chain import DEFAULT_DECAY, best_chain
+from game.bombs import blast_cost, blast_zone, triggered
 from game.crash import KEPT_CELLS, TAIL_FOOD_POINTS, crash_cost, tail_food_value
 from game.board import Board
 from game.direction import Direction, step
@@ -252,6 +253,12 @@ class Position:
     # for them. Not in `blocked` -- both are walkable by both snakes.
     tail_food: frozenset[Cell] = frozenset()
     shed: frozenset[Cell] = frozenset()
+    # Proximity bombs (v8) as (cell, marker) pairs -- the marker is what
+    # says how far each reaches -- and the cells their reach covers,
+    # carried alongside rather than recomputed because every leaf asks.
+    # Both empty once the bombs expire (`game.bombs.still_armed`).
+    bombs: tuple[tuple[Cell, str], ...] = ()
+    blast: frozenset[Cell] = frozenset()
     wanted: int = FIRST_WANTED  # shared: one cycle, both snakes
     multiplier: int = FIRST_MULTIPLIER  # ours; every digit we eat pays this many times
     their_multiplier: int = FIRST_MULTIPLIER
@@ -318,6 +325,8 @@ class Position:
             walls=context.walls,
             tail_food=context.tail_food,
             shed=context.shed,
+            bombs=tuple(sorted(context.board.bombs().items())) if context.blast else (),
+            blast=context.blast,
             wanted=context.wanted if wanted is None else wanted,
             multiplier=context.multiplier,
             their_multiplier=context.their_multiplier,
@@ -444,6 +453,11 @@ class Search:
         as moves -- `best_move` and `_follow_ups` both range over the
         moves that do not crash.
         """
+        gained, after = self._stepped_onto(position, direction)
+        return _with_any_blast(position, after, gained)
+
+    def _stepped_onto(self, position: Position, direction: Direction) -> tuple[float, Position]:
+        """The move itself, before any bomb is accounted for."""
         mine, eaten = _stepped(position.mine, direction, position.digits)
         head = mine.head
         if head in position.tail_food:
@@ -496,6 +510,17 @@ class Search:
         blocked = frozenset(position.mine) | frozenset(theirs.cells[1:])
         if _crashes(position.board, theirs.head, blocked | position.walls):
             return None
+        # A bomb under them is the mirror of one under us: their score
+        # goes, which moves the margin our way, and the bomb is spent for
+        # the rest of the search. Taken off the position once, before the
+        # branches, so no deeper ply can charge the same bomb twice.
+        credit, position = _their_blast(position, theirs.head)
+        return credit + self._reply_outcome(position, theirs, eaten, rounds)
+
+    def _reply_outcome(
+        self, position: Position, theirs: Body, eaten: int | None, rounds: int
+    ) -> float:
+        """What their move leaves, once crashing and bombs are settled."""
         on_tail = self._their_tail_step(position, theirs, rounds)
         if on_tail is not None:
             return on_tail
@@ -714,13 +739,23 @@ def _their_replies(position: Position) -> list[Direction]:
 
 
 def _without_fines(position: Position, directions: list[Direction]) -> list[Direction]:
-    """The replies that cost them nothing: no wrong digit and no `#`.
-    Both are 500-point mistakes we should not assume they make."""
+    """The replies that cost them nothing: no wrong digit, and no step
+    into a blast zone.
+
+    Both are mistakes we should not assume they make, and the zone is
+    the bigger of the two -- it is their whole score, and since nothing
+    edible is ever in there they have no reason to pay it. Assuming they
+    walk in reads as free points for us and plans around a gift.
+
+    The `#` used to be listed here too and no longer needs to be:
+    walking at one is a crash, and `_their_replies` has already dropped
+    the crashes before this sees the list.
+    """
     digits = position.digits
+    heads = {d: step(position.theirs.head, d) for d in directions}
     return [
-        d for d in directions
-        if digits.get(step(position.theirs.head, d)) in (None, position.wanted)
-        and step(position.theirs.head, d) not in position.walls  # a crash, priced separately
+        d for d, head in heads.items()
+        if digits.get(head) in (None, position.wanted) and head not in position.blast
     ]
 
 
@@ -743,7 +778,12 @@ def _reach(position: Position, fenced: bool, contested: bool = False) -> dict[Ce
     about to step into.
     """
     terminal = position.fines if fenced else frozenset()
-    blocked = position.blocked
+    # A blast zone is walkable and nothing worth eating is ever inside
+    # one, so a route through it is never a route we would take -- and a
+    # BFS that walks through anyway reports food as nearer than it is.
+    # Walled off rather than made terminal: there is no reason to end a
+    # move in there either.
+    blocked = position.blocked | position.blast
     if contested and position.theirs is not None:
         blocked = blocked | frozenset(_neighbours(position.theirs.head))
     return position.board.distances_from(position.mine.head, blocked, terminal)
@@ -762,6 +802,46 @@ def _room(reach: dict[Cell, int], fines: frozenset[Cell]) -> int:
     """Cells we can actually occupy: everything reached, less the digits
     we would only ever land on under duress."""
     return len(reach) - sum(1 for cell in fines if cell in reach)
+
+
+def _their_blast(position: Position, head: Cell) -> tuple[float, Position]:
+    """What their move into a blast zone is worth to us, and the position
+    with those bombs spent.
+
+    Their score coming off the board moves the margin exactly as ours
+    going on it would, which is the same accounting `_after_reply`
+    already applies to their bites.
+    """
+    if head not in position.blast:
+        return 0.0, position
+    gone = triggered(dict(position.bombs), head)
+    left = tuple((cell, marker) for cell, marker in position.bombs if cell not in gone)
+    return float(blast_cost(position.their_score)), position.replacing(
+        bombs=left, blast=blast_zone(dict(left)), their_score=0
+    )
+
+
+def _with_any_blast(before: Position, after: Position, gained: float) -> tuple[float, Position]:
+    """`after` and `gained`, with a bomb charged if the head ended its
+    move inside one's reach.
+
+    On top of the move rather than instead of it: v8 is explicit that an
+    explosion does not stop the snake, does not shed its tail and is not
+    a crash. Whatever the step was worth still counts, and the score goes
+    to zero anyway (`game.bombs`).
+
+    More than one bomb can be in reach, and that still costs one score,
+    not two -- so the charge is taken once and every bomb that went off
+    is cleared.
+    """
+    head = after.mine.head
+    if head not in before.blast:
+        return gained, after
+    gone = triggered(dict(before.bombs), head)
+    left = tuple((cell, marker) for cell, marker in before.bombs if cell not in gone)
+    return gained - blast_cost(before.my_score), after.replacing(
+        bombs=left, blast=blast_zone(dict(left)), my_score=0
+    )
 
 
 def _crashes(board: Board, head: Cell, blocked: frozenset[Cell]) -> bool:
