@@ -14,6 +14,7 @@ from game.board import (
     WALL_MARKER,
     Board,
 )
+from game.bombs import BOMB_MARKERS, blast_zone
 from game.snake import opponent_snake, own_snake
 
 CELL_SIZE = 24
@@ -34,6 +35,12 @@ COLOR_PICKUP_TEXT = "#ffffff"
 # Shed tail (v7). One colour per side rather than one for "tail food",
 # because which letter is in the circle is the whole of the rule: it says
 # who may eat it, and that is never the snake that dropped it.
+# Bombs, and the ground they cover. The zone is shaded rather than
+# outlined because that is the thing worth seeing: a bot steering round
+# an empty-looking cell is only legible once the cell is not empty-looking.
+COLOR_BOMB = "#b71c1c"
+COLOR_BOMB_TEXT = "#ffffff"
+COLOR_BLAST = "#3a2326"
 COLOR_TAIL_FOOD_A = "#26a69a"
 COLOR_TAIL_FOOD_B = "#ef6c00"
 COLOR_TAIL_FOOD_TEXT = "#ffffff"
@@ -61,16 +68,22 @@ class BoardCanvas:
         me = own_snake(board, side) if side else None
         opponent = opponent_snake(board, side) if side else None
 
+        # The ground a bomb covers, so that a bot steering round an
+        # apparently empty cell reads as deliberate rather than broken.
+        blast = blast_zone(board.bombs())
+
         for row in range(board.height):
             for col in range(board.width):
-                self._draw_cell(canvas, board, row, col, me, opponent)
+                self._draw_cell(canvas, board, row, col, me, opponent, blast)
 
-    def _draw_cell(self, canvas, board: Board, row: int, col: int, me, opponent) -> None:
+    def _draw_cell(
+        self, canvas, board: Board, row: int, col: int, me, opponent, blast=frozenset()
+    ) -> None:
         size = self._cell_size
         x0, y0 = col * size, row * size
         x1, y1 = x0 + size, y0 + size
         cell = board.at(row, col)
-        color = _cell_color(cell, (row, col), me, opponent)
+        color = _cell_color(cell, (row, col), me, opponent, blast)
         canvas.create_rectangle(x0, y0, x1, y1, fill=color, outline=COLOR_GRID)
         glyph = _glyph_color(cell)
         if glyph:
@@ -83,7 +96,7 @@ class BoardCanvas:
             )
 
 
-def _cell_color(cell: str, pos: tuple[int, int], me, opponent) -> str:
+def _cell_color(cell: str, pos: tuple[int, int], me, opponent, blast=frozenset()) -> str:
     prize = _prize_color(cell)
     if prize:
         return prize
@@ -91,6 +104,8 @@ def _cell_color(cell: str, pos: tuple[int, int], me, opponent) -> str:
         return _snake_color(pos, me, COLOR_OWN_HEAD, COLOR_OWN_BODY)
     if _occupies(opponent, pos):
         return _snake_color(pos, opponent, COLOR_OPPONENT_HEAD, COLOR_OPPONENT_BODY)
+    if pos in blast:
+        return COLOR_BLAST
     return COLOR_BACKGROUND
 
 
@@ -99,6 +114,7 @@ _PRIZE_COLORS = {
     MULTIPLIER_MARKER: COLOR_PICKUP,
     TAIL_FOOD["A"]: COLOR_TAIL_FOOD_A,
     TAIL_FOOD["B"]: COLOR_TAIL_FOOD_B,
+    **{marker: COLOR_BOMB for marker in BOMB_MARKERS},
 }
 
 
@@ -113,18 +129,21 @@ def _prize_color(cell: str) -> str | None:
     return _PRIZE_COLORS.get(cell)
 
 
+_GLYPH_COLORS = {
+    WALL_MARKER: COLOR_WALL_TEXT,
+    MULTIPLIER_MARKER: COLOR_PICKUP_TEXT,
+    TAIL_FOOD["A"]: COLOR_TAIL_FOOD_TEXT,
+    TAIL_FOOD["B"]: COLOR_TAIL_FOOD_TEXT,
+    **{marker: COLOR_BOMB_TEXT for marker in BOMB_MARKERS},
+}
+
+
 def _glyph_color(cell: str) -> str | None:
     """The colour to write the cell's own character in, or None when there
     is nothing to write."""
-    if cell == WALL_MARKER:
-        return COLOR_WALL_TEXT
-    if cell == MULTIPLIER_MARKER:
-        return COLOR_PICKUP_TEXT
-    if cell in TAIL_FOOD.values():
-        return COLOR_TAIL_FOOD_TEXT
     if cell in FOOD_MARKERS:
         return COLOR_FOOD_TEXT
-    return None
+    return _GLYPH_COLORS.get(cell)
 
 
 def _occupies(snake, pos: tuple[int, int]) -> bool:
