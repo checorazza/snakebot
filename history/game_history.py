@@ -47,7 +47,11 @@ class GameHistory:
         target_dir.mkdir(parents=True, exist_ok=True)
         path = target_dir / _filename(game_id, player_1, player_2, winner)
         try:
-            with open(path, "w") as f:
+            # utf-8 explicitly, not the platform default. Since v7 the
+            # board carries `Ⓐ`/`Ⓑ` and since v8 `💣`/`🧨`, none of which
+            # cp1252 -- Windows' default -- can encode at all: the write
+            # raises and the match is lost instead of saved.
+            with open(path, "w", encoding="utf-8") as f:
                 f.write("\n".join(self._entries.get(game_id, [])) + "\n")
             logger.info("saved %s", path)
         except OSError as e:
