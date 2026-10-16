@@ -16,7 +16,9 @@ _RENDERABLE_EVENTS = {Event.YOUR_TURN, Event.GAME_OVER}
 
 def load_turns(log_path: Path) -> list[tuple[str, dict]]:
     turns = []
-    for line in log_path.read_text().splitlines():
+    # utf-8 to match what `history.game_history` writes: the board can
+    # carry characters the platform default cannot read back.
+    for line in log_path.read_text(encoding="utf-8").splitlines():
         if not line.startswith("< "):
             continue
         message = json.loads(line[2:])
