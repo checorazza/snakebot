@@ -2,12 +2,15 @@ import contextlib
 import io
 import random
 import unittest
+from collections import Counter
 
 from game.crash import LOSS_FLOOR
 from game.direction import Direction
 from game.sequence import following, window_start
 from training.arena import (
     FOOD_ON_BOARD,
+    MAX_COPIES,
+    MIN_COPIES,
     MAX_SIDE,
     MIN_SIDE,
     TOTAL_MOVES,
@@ -27,11 +30,19 @@ def _towards(game: SnakeGame, cell: tuple[int, int]) -> Direction:
     return Direction.UP
 
 
-def _game(seed: int = 0, rows: int = 15, cols: int = 15) -> SnakeGame:
+def _game(seed: int = 0, rows: int = 15, cols: int = 15, bombs: bool = False) -> SnakeGame:
     """A fixed 15x15 by default -- the shape every logged match used, so
     the expectations below stay readable. Size dealing is covered by
-    `BoardSizeTest`."""
-    return SnakeGame(rng=random.Random(seed), rows=rows, cols=cols)
+    `BoardSizeTest`.
+
+    Bombs off unless a test is about them. They are real and dealt by
+    `__post_init__`, but a blast wipes a score to zero from two cells
+    away, which turns every unrelated expectation about points into a
+    coin flip. `BombTest` is where they are switched on."""
+    game = SnakeGame(rng=random.Random(seed), rows=rows, cols=cols)
+    if not bombs:
+        game.bombs.clear()
+    return game
 
 
 class _Fixed:
@@ -54,8 +65,15 @@ class SnakeGameSetupTest(unittest.TestCase):
         self.assertEqual(game.bodies["A"], [(1, 2), (1, 1), (1, 0)])
         self.assertEqual(game.bodies["B"], [(13, 12), (13, 13), (13, 14)])
 
-    def test_board_starts_with_exactly_five_pieces_of_food(self):
-        self.assertEqual(len(_game().food), FOOD_ON_BOARD)
+    def test_board_starts_with_five_distinct_digits(self):
+        # Five *values*, not five cells: v6 puts each one on the board
+        # three to five times.
+        self.assertEqual(len(set(_game().food.values())), FOOD_ON_BOARD)
+
+    def test_each_of_them_is_there_in_three_to_five_copies(self):
+        counts = Counter(_game().food.values())
+
+        self.assertTrue(all(MIN_COPIES <= n <= MAX_COPIES for n in counts.values()), counts)
 
     def test_every_piece_of_food_is_a_digit_one_to_nine(self):
         self.assertTrue(all(1 <= digit <= 9 for digit in _game().food.values()))
@@ -189,8 +207,18 @@ class SnakeGameMoveTest(unittest.TestCase):
 
         game.apply("A", _towards(game, next(c for c, d in game.food.items() if d == start)))
 
-        self.assertEqual(len(game.food), FOOD_ON_BOARD)
+        self.assertEqual(len(set(game.food.values())), FOOD_ON_BOARD)
         self.assertEqual(window_start(set(game.food.values())), following(start))
+
+    def test_eating_the_target_clears_every_copy_of_it(self):
+        # v6: only one copy of each digit is ever worth points, so the
+        # rest go with it rather than sitting there as -500 traps.
+        game = _game()
+        start = game.wanted
+
+        game.apply("A", _towards(game, next(c for c, d in game.food.items() if d == start)))
+
+        self.assertNotIn(start, set(game.food.values()))
 
     def test_a_wrong_digit_is_put_back_rather_than_consumed(self):
         # The piece isn't cleared: the same value reappears elsewhere and
@@ -329,15 +357,15 @@ class SnakeGameMoveTest(unittest.TestCase):
 
 class PlayTest(unittest.TestCase):
     def test_a_full_game_runs_the_whole_move_budget(self):
-        # Both snakes circle a 2x2 loop forever, so neither can die --
-        # seed 3 keeps the starting food clear of both loops, so neither
-        # snake grows out of its own cycle either.
+        # Both snakes circle a 2x2 loop forever, so neither can crash
+        # into anything. `play` deals bombs, and a loop may well sit
+        # inside a blast zone -- which is why this checks that the budget
+        # ran out and nobody was lost, and no longer that it tied.
         loop = (Direction.DOWN, Direction.RIGHT, Direction.UP, Direction.LEFT)
         result = play({"A": _Fixed(*loop), "B": _Fixed(*loop)}, seed=3)
 
         self.assertIsNone(result.dead)
-        self.assertEqual(result.winner, "tie")
-        self.assertGreaterEqual(result.scores["A"], TOTAL_MOVES // 2)
+        self.assertGreaterEqual(result.scores["A"], 0)
 
     def test_crashing_over_and_over_eventually_ends_it_at_the_floor(self):
         # Every move walks into its own neck. v7 pays nothing to the other

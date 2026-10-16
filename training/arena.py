@@ -74,6 +74,16 @@ from game.sequence import (
 )
 from game.board import TAIL_FOOD
 from game.state import TurnState
+from game.bombs import (
+    BIG_BOMB,
+    BIG_BOMBS,
+    SMALL_BOMB,
+    SMALL_BOMBS,
+    blast_zone,
+    score_after_blast,
+    still_armed,
+    triggered,
+)
 from game.crash import (
     TAIL_FOOD_POINTS,
     is_lost,
@@ -87,10 +97,13 @@ from training.camper import CamperStrategy, make_dawdler, make_farmer, make_hove
 # Each dimension is drawn independently per match, so games are played on
 # tall boards, wide boards and square ones in the proportions the real
 # server deals them.
-MIN_SIDE = 12
-MAX_SIDE = 20
+MIN_SIDE = 20  # v8, 14 Oct 2026: 12-20 before, grown to leave room round bombs
+MAX_SIDE = 30
 
-FOOD_ON_BOARD = 5
+FOOD_ON_BOARD = 5  # distinct values in the window, not cells
+# v6, 30 Sep 2026: how many copies of each of those five the board holds.
+MIN_COPIES = 3
+MAX_COPIES = 5
 PICKUPS_ON_BOARD = 2
 PICKUP_MARKER = "X"
 WALL_MARKER = "#"
@@ -146,6 +159,10 @@ class SnakeGame:
     tail_food: dict[tuple[int, int], str] = field(default_factory=dict)
     # How often each side has crashed: the first one costs a whole score.
     crashes: dict[str, int] = field(default_factory=lambda: {"A": 0, "B": 0})
+    # Proximity bombs (v8), mapped to their marker -- which says how far
+    # each one reaches. Emptied for good once the clock passes the
+    # bomb-free mark (`game.bombs.still_armed`).
+    bombs: dict[tuple[int, int], str] = field(default_factory=dict)
     # Digits taken. Length stopped being a proxy for this under v7: tail
     # food grows a snake without being a digit, and a crash shortens one.
     bites: dict[str, int] = field(default_factory=lambda: {"A": 0, "B": 0})
@@ -164,10 +181,17 @@ class SnakeGame:
         self.cols = self.cols or self.rng.randint(MIN_SIDE, MAX_SIDE)
         self.bodies = _starting_bodies(self.rows, self.cols)
         for offset in range(FOOD_ON_BOARD):
-            self._place(following_n(FIRST_WANTED, offset))
+            self._place_copies(following_n(FIRST_WANTED, offset))
         for _ in range(PICKUPS_ON_BOARD):
             self._place_pickup()
         self._place_wall()
+        self._deal_bombs()
+
+    def _deal_bombs(self) -> None:
+        """Two big and five small, as v8 deals them."""
+        for marker, count in ((BIG_BOMB, BIG_BOMBS), (SMALL_BOMB, SMALL_BOMBS)):
+            for _ in range(count):
+                self._place_bomb(marker)
 
     @property
     def board_size(self) -> str:
@@ -192,14 +216,18 @@ class SnakeGame:
     def _draw_prizes(self, grid: list[list[str]]) -> None:
         """The digits and the multiplier pickups, before the snakes go on
         top of them -- a snake never shares a cell with either."""
-        for (row, col), digit in self.food.items():
-            grid[row][col] = str(digit)
-        for row, col in self.pickups:
-            grid[row][col] = PICKUP_MARKER
-        for row, col in self.walls:
-            grid[row][col] = WALL_MARKER
-        for (row, col), owner in self.tail_food.items():
-            grid[row][col] = TAIL_FOOD[owner]
+        for (row, col), marker in self._prizes().items():
+            grid[row][col] = marker
+
+    def _prizes(self) -> dict[tuple[int, int], str]:
+        """Every non-snake marker on the board, by cell."""
+        return {
+            **{cell: str(digit) for cell, digit in self.food.items()},
+            **{cell: PICKUP_MARKER for cell in self.pickups},
+            **{cell: WALL_MARKER for cell in self.walls},
+            **{cell: TAIL_FOOD[owner] for cell, owner in self.tail_food.items()},
+            **self.bombs,
+        }
 
     def state_for(self, side: str) -> TurnState:
         return TurnState.from_event_data(
@@ -225,7 +253,25 @@ class SnakeGame:
             self._crash(side)
         else:
             self._advance(side, body, head)
+            self._check_bombs(side)
         self._round_passed()
+
+    def _check_bombs(self, side: str) -> None:
+        """Set off every bomb the head now sits inside the reach of.
+
+        Charged once however many went off, and the move itself stands:
+        v8 is explicit that an explosion neither stops the snake nor
+        sheds its tail, and is not a crash (`game.bombs`). Each bomb that
+        fired is replaced by one of the same size somewhere out of reach
+        of either head.
+        """
+        gone = triggered(self.bombs, self.bodies[side][0])
+        if not gone:
+            return
+        self.scores[side] = score_after_blast(self.scores[side])
+        for cell in gone:
+            marker = self.bombs.pop(cell)
+            self._place_bomb(marker)
 
     def _crash(self, side: str) -> None:
         """v7: the snake stays put, sheds everything past its third cell
@@ -252,6 +298,8 @@ class SnakeGame:
         self.walls = set(shrunk(frozenset(self.walls)))
         if not self.walls:
             self._place_wall()
+        if not still_armed(self.remaining):
+            self.bombs.clear()  # v8: the end of the match is bomb-free
 
     def _crashes(self, head: tuple[int, int]) -> bool:
         """Off the board, into a body, or into the `#`. Since v7 the wall
@@ -296,7 +344,7 @@ class SnakeGame:
         # run slides on for both of us.
         self.food = {cell: d for cell, d in self.food.items() if d != eaten}
         self.wanted = after_eating(eaten, self.wanted)
-        self._place(following_n(self.wanted, FOOD_ON_BOARD - 1))
+        self._place_copies(following_n(self.wanted, FOOD_ON_BOARD - 1))
 
     def _take_tail_food(
         self, side: str, body: list[tuple[int, int]], head: tuple[int, int]
@@ -317,17 +365,51 @@ class SnakeGame:
         head_row, head_col = self.bodies[side][0]
         grid[head_row][head_col] = side
 
+    def _place_copies(self, digit: int) -> None:
+        """Drop `digit` on the board in v6's three-to-five copies, so no
+        one can camp the only one."""
+        for _ in range(self.rng.randint(MIN_COPIES, MAX_COPIES)):
+            self._place(digit)
+
     def _place(self, digit: int) -> None:
-        """Drop `digit` on a free cell."""
-        free = self._free_cells()
+        """Drop `digit` on a free cell outside every blast zone."""
+        free = self._edible_cells()
         if free:
             self.food[self.rng.choice(free)] = digit
 
     def _place_pickup(self) -> None:
-        """Drop a multiplier pickup on a free cell."""
-        free = self._free_cells()
+        """Drop a multiplier pickup on a free cell outside every zone."""
+        free = self._edible_cells()
         if free:
             self.pickups.add(self.rng.choice(free))
+
+    def _edible_cells(self) -> list[tuple[int, int]]:
+        """Free cells where something edible may go. v8 is explicit that
+        nothing edible is ever within reach of a bomb, which is what
+        makes the zones free to avoid: there is never a reason to be in
+        one."""
+        unsafe = blast_zone(self.bombs)
+        return [cell for cell in self._free_cells() if cell not in unsafe]
+
+    def _place_bomb(self, marker: str) -> None:
+        """Drop a bomb where it threatens nobody yet and nothing edible.
+
+        The rule is strict about both halves: a new bomb is never within
+        reach of either head, and nothing edible is ever inside a blast
+        zone -- so a bomb may not be dropped where its own zone would
+        cover food or an `X` either. Gives up rather than loop if the
+        board has no such cell, which a crowded one may not.
+        """
+        reach = blast_zone({(0, 0): marker})
+        edible = set(self.food) | self.pickups
+        heads = {self.bodies[side][0] for side in SIDES}
+        keep_clear = edible | heads
+        free = self._free_cells()
+        for cell in self.rng.sample(free, k=len(free)):
+            covered = {(cell[0] + dr, cell[1] + dc) for dr, dc in reach}
+            if not covered & keep_clear:
+                self.bombs[cell] = marker
+                return
 
     def _place_wall(self) -> None:
         """A straight run of odd length up to `MAX_WALL` on empty cells.
@@ -352,7 +434,12 @@ class SnakeGame:
 
     def _free_cells(self) -> list[tuple[int, int]]:
         taken = (
-            self.occupied | set(self.food) | self.pickups | self.walls | set(self.tail_food)
+            self.occupied
+            | set(self.food)
+            | self.pickups
+            | self.walls
+            | set(self.tail_food)
+            | set(self.bombs)
         )
         return [
             (r, c)
