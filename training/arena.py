@@ -93,6 +93,7 @@ from game.crash import (
 )
 from game.walls import MAX_WALL, shrunk
 from training.camper import CamperStrategy, make_dawdler, make_farmer, make_hoverer
+from training.tuning import with_budget, with_decay, with_pickup_weight
 
 # Each dimension is drawn independently per match, so games are played on
 # tall boards, wide boards and square ones in the proportions the real
@@ -138,6 +139,11 @@ STRATEGIES = {
     "dawdler": make_dawdler,
     "hoverer": make_hoverer,
     "farmer": make_farmer,  # the v4 opponent that wins on multiplier
+    # The live bot with one number changed, for A/Bs -- see training/tuning.py.
+    "shallow": with_budget(0.12),  # the budget as v8 found it
+    "patient": with_budget(0.5),
+    "pickups-half": with_pickup_weight(0.69),
+    "decay-flat": with_decay(0.95),
 }
 
 

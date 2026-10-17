@@ -1,0 +1,38 @@
+"""Arena opponents that are the live bot with one number changed.
+
+The only honest control for a parameter is the same code with only that
+parameter different -- same depth, same tactics, same everything else --
+so each of these builds a `TacticalStrategy` and swaps exactly one thing.
+"""
+from __future__ import annotations
+
+from typing import Callable
+
+from bot.tactics import StrategySelector, TacticalStrategy
+from game.search import Search
+
+
+def with_budget(seconds: float) -> Callable[[], TacticalStrategy]:
+    """The live bot with `game.search`'s time budget set to `seconds`.
+
+    The budget decides how far past the base three plies the search gets
+    to look, and v8 made it bind for the first time. It was set to 0.12
+    when a turn cost about 12 ms, explicitly as an order of magnitude
+    more than the bot had ever needed. On a 20-30 board a turn costs
+    about 31 ms, and the projection that guards the next round
+    (`ROUND_COST`) therefore refuses it: across 174 real v8 turns the
+    search stayed at the base depth on 150 of them.
+    """
+    return lambda: TacticalStrategy(StrategySelector(search=Search(time_budget=seconds)))
+
+
+def with_pickup_weight(weight: float) -> Callable[[], TacticalStrategy]:
+    """The live bot with the multiplier term at `weight`."""
+    return lambda: TacticalStrategy(
+        StrategySelector(search=Search(pickup_weight=weight))
+    )
+
+
+def with_decay(decay: float) -> Callable[[], TacticalStrategy]:
+    """The live bot discounting the digit run at `decay` a step."""
+    return lambda: TacticalStrategy(StrategySelector(search=Search(food_decay=decay)))
