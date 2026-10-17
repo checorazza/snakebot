@@ -31,7 +31,8 @@ Llega como texto en el campo `board` de cada evento `your_turn`:
 ```
 
 - Cada fila envuelta en `|`. **El tamaño se sortea por partida**: cada lado
-  entre 12 y 20, y no necesariamente cuadrado (`15x18` es tan válido como
+  entre 20 y 30 desde v8 (12 y 20 antes, se agrandó para dejar lugar alrededor
+  de las bombas), y no necesariamente cuadrado (`15x18` es tan válido como
   `15x15`). Nada en el código asume una medida fija.
 - `' '` celda vacía.
 - `'1'`..`'9'` comida. Siempre hay **5 valores distintos**, y no cualesquiera
@@ -40,6 +41,8 @@ Llega como texto en el campo `board` de cada evento `your_turn`:
   [el ciclo de dígitos](#el-ciclo-de-dígitos) más abajo.
 - `'Ⓐ'`/`'Ⓑ'` comida de cola, desde v7: la letra del círculo dice quién puede
   comerla. Puede no haber ninguna.
+- `'💣'`/`'🧨'` bombas de proximidad, desde v8: **siempre 2 grandes y 5
+  chicas**, hasta que desaparecen pasada la ronda 150.
 - `'X'` un *pickup* de multiplicador. **Siempre hay exactamente 2.**
 - `'A'`/`'B'` son las cabezas, `'a'`/`'b'` los cuerpos. El campo `side` del
   evento dice cuál de las dos letras es la nuestra.
@@ -186,6 +189,7 @@ Saber *qué* celda es la cola es más difícil de lo que parece; ver
 | Choques siguientes | −500 | no |
 | Que choque el rival | nada; se sueltan las celdas de su cola | — |
 | Comer comida de cola `Ⓐ`/`Ⓑ` | +100 | **sí** |
+| Que explote una bomba debajo nuestro | el puntaje pasa a 0 (−500 si ya era ≤ 0) | no |
 
 Hasta v6 morir movía el marcador 1500 puntos y terminaba la partida, y eso
 dominaba todo lo demás. v7 lo borró: ver
@@ -256,6 +260,47 @@ Lo que la reemplaza como modelo de riesgo está en
 cuesta *nuestro puntaje* si es el primero y 500 si no, más la cola entregada a
 100 la celda por **el multiplicador de ellos**. Con tres celdas y nada en el
 marcador es casi gratis; largos y ganando, es la partida.
+
+### v8: bombas de proximidad
+
+Desde el **14/10/2026** el tablero tiene **2 bombas grandes `💣` y 5 chicas
+`🧨`**, y es la primera amenaza acá que se dispara **sin tocarla**.
+
+- Explota cuando una **cabeza termina su jugada** dentro de su alcance: 2
+  celdas o menos para una `💣`, 1 o menos para una `🧨`.
+- La distancia es la del rey —`max(|Δfila|, |Δcol|)`, las diagonales cuentan
+  uno—, así que la zona es un **cuadrado de 5×5** alrededor de una `💣` y de
+  **3×3** alrededor de una `🧨`.
+- Explotar **pone el puntaje en 0**; si ya era 0 o negativo, son −500. **Dos
+  bombas a la vez cuentan una sola vez.**
+- **La jugada igual pasa**: la serpiente se mueve, come lo que hubiera en la
+  celda, conserva la cola. **Una explosión no es un choque**: no gasta el
+  primer choque, no suelta nada y no frena a nadie.
+- La que explotó desaparece y aparece otra del mismo tamaño en otro lado,
+  nunca al alcance de ninguna de las dos cabezas.
+- **Sólo la cabeza las dispara.** El cuerpo va por donde la cabeza ya pasó.
+- Pasada la **ronda 150** —con 100 jugadas en el reloj— **desaparecen todas
+  para siempre**: el final de la partida se juega limpio.
+
+Y lo que las vuelve manejables en vez de una ruleta: **nunca hay nada
+comestible adentro de una zona.** El servidor no pone comida ni `X` al alcance
+de una bomba, ni una bomba al alcance de comida o de una `X`, y las celdas de
+cola que caerían adentro de una zona directamente se esfuman. O sea que
+**nunca hay un motivo para entrar**: todo lo que hay que comer se come desde
+afuera, y esquivarlas no cuesta un punto.
+
+Por eso [`game/safety.py`](../game/safety.py) las trata como a un dígito
+equivocado: tachadas de las jugadas que vale la pena jugar, pero sólo mientras
+quede algo que jugar. Acorralados entre una zona y un choque, la zona suele
+ser lo barato: cuesta el puntaje y nada más, donde un choque cuesta el puntaje
+*y* la cola *y* la jugada.
+
+Un detalle de parseo: `💣` y `🧨` están **fuera del BMP**, así que en
+JavaScript, Java y C# cuentan como dos unidades y corren todas las columnas
+que siguen. En Python `list(fila)` y `fila[i]` indexan por code point y no hay
+nada que hacer. Lo que sí hubo que arreglar es **escribir los logs en utf-8**:
+el default de Windows es cp1252, que no puede codificar ni `Ⓐ` ni `💣`, y la
+partida se perdía al guardarla en vez de guardarse.
 
 ## Muerte y choque
 

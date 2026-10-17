@@ -421,6 +421,36 @@ cometió tres veces de otras maneras: **un término que tasa contra un futuro
 que no va a pasar**. Y una nota de método — el cambio estaba bien medido y
 duró once días, porque lo que cambió no fue la medición sino el juego.
 
+### Las bombas se rodean, no se negocian
+
+Una explosión vacía el puntaje, igual que el primer choque, y a diferencia del
+choque puede pasar **muchas veces**: cada bomba se gasta, pero aparece otra. Lo
+que podría ser el riesgo más caro del tablero resulta ser el más barato de
+manejar, y por una sola razón: **nunca hay nada comestible dentro de una zona**
+([reglas-del-juego.md](reglas-del-juego.md#v8-bombas-de-proximidad)). No hay
+nada que ganar entrando, así que no hay nada que pesar — se rodean y listo.
+
+El bot las trata en dos lugares y en ninguno como un término del puntaje:
+
+- **`SafetyContext.blast`** marca cada celda donde terminar una jugada hace
+  explotar algo, y `safe_moves` las tacha como tacha un dígito equivocado:
+  fuera de las jugadas que valen la pena, pero sólo mientras quede algo que
+  jugar. Entre una zona y un choque, la zona gana — cuesta el puntaje y nada
+  más.
+- **`_reach`** las amuralla para contar distancias. Es la parte fácil de
+  olvidar: la zona se puede caminar, así que un BFS que la cruza informa que
+  un dígito está a tres pasos cuando el camino real da la vuelta y son siete.
+  Un plan hecho sobre esa distancia sale mal sin que nada haya explotado.
+
+`_with_any_blast` cobra la explosión cuando igual pasa, y `_their_blast` hace
+la cuenta espejo: lo que ellos pierden al meterse en una zona mueve el margen
+igual que lo que ganamos nosotros. Las dos gastan la bomba, así que ninguna
+hoja más profunda la cobra dos veces.
+
+Y las dos se apagan solas pasada la ronda 150: `still_armed` mira el reloj y
+`blast` queda vacío, con lo cual el último cuarto de la partida se juega sobre
+un tablero sin zonas prohibidas.
+
 ### Los dígitos ajenos son paredes
 
 Muerte de arena (semilla 1008, 20x19): con el 3 comestible lejos y el 4 en la
