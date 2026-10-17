@@ -25,7 +25,7 @@ from game.bombs import (
     still_armed,
     triggered,
 )
-from game.direction import Direction
+from game.direction import Direction, step
 from game.safety import SafetyContext
 from game.search import Position, Search
 from game.state import TurnState
@@ -189,6 +189,81 @@ class SearchTest(unittest.TestCase):
         move = TacticalStrategy().choose_direction(state)
 
         self.assertNotIn(move, [d for d in Direction if d not in context.safe_moves])
+
+
+class NeverWorthEnteringTest(unittest.TestCase):
+    """The search used to leave the zones to the price and lose the
+    argument. All seven zones walked into across the six logged v8
+    matches came from it, each with a clean move available, and the
+    margins were 0, 0, 4, 7, 26, 242 and 3464 points -- because a wiped
+    score makes the next blast cost the 500 floor and nothing more, so
+    each one bought the next one cheap."""
+
+    # A digit sits just past a small bomb: the short way is through the
+    # zone, the long way is round it.
+    ROWS = (
+        "            ",
+        " aaA        ",
+        "    " + SMALL_BOMB + "       ",
+        "     2      ",
+        "          bbB",
+        "            ",
+    )
+
+    def _context(self, score: int) -> SafetyContext:
+        return SafetyContext.for_turn(_state(_board(*self.ROWS), score_1=score))
+
+    def test_it_is_not_searched_while_a_clean_move_exists(self):
+        from game.search import _worth_searching
+
+        context = self._context(score=0)
+        searched = _worth_searching(context)
+
+        self.assertTrue(searched)
+        for direction in searched:
+            self.assertNotIn(step(context.me.head, direction), context.blast)
+
+    def test_not_even_with_nothing_left_to_lose(self):
+        # The case that spiralled: at a score of zero the charge is only
+        # the flat floor, so any positional crumb used to outweigh it.
+        context = self._context(score=0)
+
+        move = Search().best_move(context, wanted=2)
+
+        self.assertNotIn(step(context.me.head, move), context.blast)
+
+    def test_nor_with_a_score_worth_protecting(self):
+        context = self._context(score=40000)
+
+        move = Search().best_move(context, wanted=2)
+
+        self.assertNotIn(step(context.me.head, move), context.blast)
+
+    def test_a_head_with_nowhere_clean_still_gets_an_answer(self):
+        # Boxed so that every non-crashing move is inside a zone: the
+        # rule is "never while there is an alternative", not "never".
+        # A sits one below a big bomb, so its 5x5 covers every cell the
+        # head could step to; down is its own body.
+        rows = (
+            "      ",
+            "      ",
+            "  " + BIG_BOMB + "   ",
+            "  A   ",
+            "  a   ",
+            "     B",
+        )
+        context = SafetyContext.for_turn(_state(_board(*rows)))
+        from game.search import _worth_searching
+
+        self.assertEqual(_worth_searching(context), context.non_crashing_moves)
+
+    def test_the_zones_stop_mattering_once_the_bombs_expire(self):
+        from game.search import _worth_searching
+
+        late = _state(_board(*self.ROWS), remaining_moves=BOMB_FREE_FROM)
+        context = SafetyContext.for_turn(late)
+
+        self.assertEqual(_worth_searching(context), context.non_crashing_moves)
 
 
 class ArenaTest(unittest.TestCase):
