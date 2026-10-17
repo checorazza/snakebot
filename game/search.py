@@ -396,16 +396,35 @@ class Search:
         """The highest-scoring move. Callers handle the case where nothing
         survives -- by then every move is equally lost.
 
-        Ranged over `non_crashing_moves` rather than `safe_moves`, which is
-        the one place that distinction matters: `safe_moves` strikes off
-        bites on digits we don't want, because the tactics that can't
-        reason about food would otherwise walk onto them for a cell of
-        room. This can reason about them -- a wrong bite is priced at its
-        real -500 by `_advanced` -- and paying that 500 to step the cycle
-        onto a digit the board actually holds is the whole of `game.chain`.
+        Ranged over the moves that neither crash nor walk into a bomb,
+        and the two exclusions are there for opposite reasons.
+
+        A **wrong digit is deliberately still in**, which is why this is
+        not simply `safe_moves`: that strikes wrong bites off because the
+        tactics which cannot reason about food would otherwise walk onto
+        one for a cell of room. This can reason about them -- `_advanced`
+        prices a wrong bite at its real -500 -- and paying that 500 to
+        step the cycle onto a digit the board actually holds is the whole
+        of `game.chain`. It is a trade worth being able to make.
+
+        A **blast zone is not**, and leaving it to the price was a real
+        mistake rather than a tuning one. Of the seven zones walked into
+        across the six v8 matches logged on 14-16 Oct, every one came
+        from this search, every one had a clean move available, and the
+        margin it won by was 0, 0, 4, 7, 26, 242 and 3464 points. The
+        reason it was so close is that an explosion costs our *score*,
+        and by then our score was 16, 7, 2, 191, 4 and 236 -- wiped by
+        the previous bomb, which made the next one cost the 500 floor and
+        nothing more. Each blast bought the next one cheap.
+
+        It should never have been a trade. Nothing edible is ever inside
+        a zone (`game.bombs`), so entering buys nothing that waiting a
+        turn would not; a rule that says "never while there is an
+        alternative" loses nothing and cannot spiral. The fallback is
+        still there for a head with nowhere clean to go.
         """
         position = Position.from_context(context, wanted)
-        moves = context.non_crashing_moves
+        moves = _worth_searching(context)
         started = time.monotonic()
         best = max(moves, key=lambda d: self._value(position, d, 0))
         for rounds in range(1, self._max_rounds + 1):
@@ -791,11 +810,29 @@ def _reach(position: Position, fenced: bool, contested: bool = False) -> dict[Ce
 
 def _their_reach(position: Position, fenced: bool) -> dict[Cell, int] | None:
     """The same from the opponent's head, or None once they are gone.
-    Computed once per leaf and shared by the food and territory terms."""
+    Computed once per leaf and shared by the food and territory terms.
+
+    The blast zones are walled off here too. `_reach` walls them off for
+    us, and charging a detour to one side only is worse than charging it
+    to neither: every term that uses both -- the territory split, and
+    the race in `game.chain` -- compares the two distances, so the gap
+    would read as them being nearer to everything. They are bound by the
+    same rule we are.
+
+    Worth saying what this did *not* turn out to explain. The bot read
+    as level-or-ahead in the race for the edible digit on 51% of the
+    logged v8 turns with the asymmetry and 52% without it -- the detours
+    almost never change which copy of a digit is nearest, because v6 put
+    three to five of each on the board. So this is a consistency fix,
+    not the reason we were nearer to the digit on only 44% of turns and
+    to a pickup on 42%. That is still unexplained.
+    """
     if position.theirs is None:
         return None
     terminal = position.fines if fenced else frozenset()
-    return position.board.distances_from(position.theirs.head, position.blocked, terminal)
+    return position.board.distances_from(
+        position.theirs.head, position.blocked | position.blast, terminal
+    )
 
 
 def _room(reach: dict[Cell, int], fines: frozenset[Cell]) -> int:
@@ -842,6 +879,14 @@ def _with_any_blast(before: Position, after: Position, gained: float) -> tuple[f
     return gained - blast_cost(before.my_score), after.replacing(
         bombs=left, blast=blast_zone(dict(left)), my_score=0
     )
+
+
+def _worth_searching(context: SafetyContext) -> list[Direction]:
+    """The moves `best_move` ranks: no crashes, and no blast zone unless
+    every remaining move is one."""
+    standing = context.non_crashing_moves
+    clear = [d for d in standing if step(context.me.head, d) not in context.blast]
+    return clear or standing
 
 
 def _crashes(board: Board, head: Cell, blocked: frozenset[Cell]) -> bool:
