@@ -430,17 +430,48 @@ manejar, y por una sola razón: **nunca hay nada comestible dentro de una zona**
 ([reglas-del-juego.md](reglas-del-juego.md#v8-bombas-de-proximidad)). No hay
 nada que ganar entrando, así que no hay nada que pesar — se rodean y listo.
 
-El bot las trata en dos lugares y en ninguno como un término del puntaje:
+El bot las trata en tres lugares y en ninguno como un término del puntaje:
 
 - **`SafetyContext.blast`** marca cada celda donde terminar una jugada hace
   explotar algo, y `safe_moves` las tacha como tacha un dígito equivocado:
   fuera de las jugadas que valen la pena, pero sólo mientras quede algo que
   jugar. Entre una zona y un choque, la zona gana — cuesta el puntaje y nada
   más.
-- **`_reach`** las amuralla para contar distancias. Es la parte fácil de
-  olvidar: la zona se puede caminar, así que un BFS que la cruza informa que
-  un dígito está a tres pasos cuando el camino real da la vuelta y son siete.
-  Un plan hecho sobre esa distancia sale mal sin que nada haya explotado.
+- **`_worth_searching`** hace lo mismo con las jugadas que la búsqueda
+  siquiera considera, y eso **hubo que arreglarlo** (ver abajo).
+- **`_reach` y `_their_reach`** las amurallan para contar distancias, **las
+  dos**. Es la parte fácil de olvidar: la zona se puede caminar, así que un
+  BFS que la cruza informa que un dígito está a tres pasos cuando el camino
+  real da la vuelta y son siete. Y cobrarle el rodeo a un solo lado es peor
+  que no cobrárselo a ninguno, porque todo lo que usa las dos distancias —el
+  reparto de territorio y la carrera de [`game/chain.py`](../game/chain.py)—
+  las compara.
+
+#### Dejárselo al precio no alcanzaba
+
+En las seis partidas v8 del 14 al 16/10 **pisamos siete zonas y ellos una**. Y
+las siete salieron de la búsqueda, no de las tácticas: `best_move` recorría
+`non_crashing_moves`, que incluye las zonas, y la única defensa era el precio
+que cobra `_with_any_blast`.
+
+El precio pierde la discusión, y por una razón que se retroalimenta. Una
+explosión cuesta **el puntaje**, y en las siete nuestro puntaje era 16, 7, 2,
+191, 3082, 4 y 236 — ya vaciado por la bomba anterior. Con el marcador en
+cero la explosión cuesta el piso de 500 y nada más, así que cualquier migaja
+posicional la supera: los márgenes con los que ganó la jugada sucia fueron
+**0, 0, 4, 7, 26, 242 y 3464 puntos**. Cada bomba compraba barata la
+siguiente.
+
+Nunca tendría que haber sido un intercambio. Adentro de una zona no hay nada
+comestible, así que entrar no compra nada que no se consiga esperando un
+turno. `_worth_searching` lo vuelve una regla —nunca mientras haya otra cosa
+que jugar— y sobre esas mismas siete posiciones registradas el bot ahora entra
+en **cero**.
+
+Lo que el arreglo **no** explica, y queda anotado para no inventarlo: seguimos
+estando más cerca del dígito comestible sólo el 44% de los turnos y de un
+pickup el 42%. La simetría de `_their_reach` parecía la candidata y se midió:
+51% contra 52% de turnos leídos como parejos o mejores. No es eso.
 
 `_with_any_blast` cobra la explosión cuando igual pasa, y `_their_blast` hace
 la cuenta espejo: lo que ellos pierden al meterse en una zona mueve el margen
