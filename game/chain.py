@@ -77,11 +77,34 @@ MAX_LINKS = WINDOW
 DEFAULT_DECAY = 0.90
 
 # How sharply the first digit's race is decided, in turns. The chance we
-# get there first is a logistic in (their arrival - ours - 0.5) / this:
-# one turn ahead reads as two-to-one in our favour, three turns ahead as
-# near-certain, a dead heat slightly against us, since the position is
-# judged with the opponent to move.
-RACE_SOFTNESS = 0.7
+# get there first is a logistic in (their arrival - ours - 0.5) / this.
+#
+# It was 0.7, fitted when a board was 12 to 20 a side: one turn ahead
+# read as two-to-one, three turns ahead as near-certain. v8 grew the
+# board to 20-30 and that number stopped describing anything. Checked
+# against the 99 window races in the five logged matches of 17 Oct:
+#
+#   their lead   races   we won   the 0.7 model said
+#          -4      32       3%                   0%
+#          -2      15       0%                   3%
+#           0       3      67%                  33%
+#          +2       4      75%                  89%
+#          +4      28      86%                  99%
+#
+# Overconfident at both tails, and the tails are where the races are:
+# **60 of the 99 started at a margin of four turns or more**, where a
+# softness of 0.7 has saturated and a step nearer changes the odds by
+# nothing at all. The blend in `best_chain` is `odds * win + (1 - odds)
+# * lose`, so a saturated `odds` contributes no gradient and the term
+# stops distinguishing the moves that win the race from the ones that
+# do not.
+#
+# 2.5 is the least-squares fit over those 99 races (Brier 0.115 against
+# 0.130), and the shape it gives matches what a big board does to a
+# race: with three to five copies of every digit, a wall, two snakes and
+# four hundred moves, a four-turn lead is worth about six-to-one and not
+# ninety-nine-to-one.
+RACE_SOFTNESS = 2.5
 
 # A bite we reach before it is edible is discounted by the turn we could
 # actually take it on, not by when we arrive beside it. Crediting the
@@ -139,6 +162,7 @@ def best_chain(
     their_reach: dict[Cell, int] | None = None,
     their_delay: int = 0,
     horizon: int | None = None,
+    softness: float | None = None,
 ) -> Chain | None:
     """What the board's food is worth to us, or None when we can reach
     none of the five digits at all -- walled off behind a body.
@@ -163,7 +187,7 @@ def best_chain(
     if not reachable:
         return None
     standing = _Standing.at_the_start(reach, their_reach, their_delay)
-    odds = standing.first_digit_odds(_cells_of(digits, order[0]))
+    odds = standing.first_digit_odds(_cells_of(digits, order[0]), softness)
     decay = _tempo_decay(DEFAULT_DECAY if decay is None else decay, their_delay)
     win = _race(order, digits, standing, decay, horizon, first_to_us=True)
     lose = _race(order, digits, standing, decay, horizon, first_to_us=False)
@@ -245,8 +269,8 @@ class _Standing:
         theirs = None if their_reach is None else _Runner(their_reach)
         return cls(_Runner(reach), theirs, their_delay=their_delay)
 
-    def first_digit_odds(self, cells: list[Cell]) -> float:
-        return _win_probability(*self._bites_for(cells))
+    def first_digit_odds(self, cells: list[Cell], softness: float | None = None) -> float:
+        return _win_probability(*self._bites_for(cells), softness=softness)
 
     def contest(self, cells: list[Cell], forced: bool | None) -> tuple[_Bite | None, bool]:
         """Who takes the next digit and when: `forced` settles it, or
@@ -334,14 +358,16 @@ def _ahead(mine: _Bite | None, rival: _Bite | None, ties_to_us: bool) -> bool:
     return ties_to_us and mine.turn == rival.turn
 
 
-def _win_probability(mine: _Bite | None, rival: _Bite | None) -> float:
+def _win_probability(
+    mine: _Bite | None, rival: _Bite | None, softness: float | None = None
+) -> float:
     """How likely we are to take the first digit, from the two arrival
     turns. Certain when only one side can reach it at all."""
     if mine is None:
         return 0.0
     if rival is None:
         return 1.0
-    margin = (rival.turn - mine.turn - 0.5) / RACE_SOFTNESS
+    margin = (rival.turn - mine.turn - 0.5) / (softness or RACE_SOFTNESS)
     return 1.0 / (1.0 + math.exp(-max(-_LOGISTIC_LIMIT, min(_LOGISTIC_LIMIT, margin))))
 
 

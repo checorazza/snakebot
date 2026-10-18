@@ -6,7 +6,7 @@ one the opponent would not have got to first.
 """
 import unittest
 
-from game.chain import Chain, best_chain
+from game.chain import RACE_SOFTNESS, Chain, _Bite, _win_probability, best_chain
 
 
 def _reach(*cells) -> dict:
@@ -213,6 +213,53 @@ class RaceTest(unittest.TestCase):
 
         self.assertIsNotNone(chain)
         self.assertEqual(chain.target, (0, 1))
+
+
+class RaceSoftnessTest(unittest.TestCase):
+    """How sharply the first digit's race reads. 0.7 shipped through v7
+    and was fitted on 12-20 boards; v8's 20-30 boards put most races far
+    enough apart that it saturates, and a saturated probability gives
+    the search nothing to steer by."""
+
+    def _odds(self, margin: int, softness: float) -> float:
+        # Their arrival `margin` turns after ours.
+        return _win_probability(_Bite(10, (0, 0)), _Bite(10 + margin, (0, 0)), softness)
+
+    def test_a_step_nearer_still_moves_the_odds_four_turns_out(self):
+        # The property the shipped value has to have: 60 of the 99 races
+        # in the logged v8 matches started four or more turns apart.
+        for margin in (-6, -4, 4, 6):
+            gained = self._odds(margin + 1, RACE_SOFTNESS) - self._odds(margin, RACE_SOFTNESS)
+
+            self.assertGreater(gained, 0.02, f"margin {margin}")
+
+    def test_the_old_value_was_flat_out_there(self):
+        # Why it was changed, kept as the contrast: at 0.7 a whole step
+        # is worth half a percent at four turns and nothing at six.
+        self.assertLess(self._odds(-3, 0.7) - self._odds(-4, 0.7), 0.01)
+        self.assertLess(self._odds(7, 0.7) - self._odds(6, 0.7), 0.001)
+
+    def test_it_is_still_a_race_and_not_a_coin_flip(self):
+        # Softer must not mean indifferent: a big lead still reads as a
+        # big lead.
+        self.assertGreater(self._odds(6, RACE_SOFTNESS), 0.85)
+        self.assertLess(self._odds(-6, RACE_SOFTNESS), 0.15)
+
+    def test_a_dead_heat_reads_a_shade_against_us(self):
+        # The position is judged with the opponent to move, which is what
+        # the -0.5 in the margin is for. That part did not change.
+        self.assertLess(self._odds(0, RACE_SOFTNESS), 0.5)
+
+    def test_being_ahead_always_beats_being_behind(self):
+        odds = [self._odds(m, RACE_SOFTNESS) for m in range(-8, 9)]
+
+        self.assertEqual(odds, sorted(odds))
+
+    def test_the_search_can_be_handed_a_different_one(self):
+        sharp = self._odds(4, 0.7)
+        soft = self._odds(4, 2.5)
+
+        self.assertNotAlmostEqual(sharp, soft)
 
 
 class StallingOpponentTest(unittest.TestCase):
