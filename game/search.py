@@ -379,6 +379,7 @@ class Search:
         pessimism: float = PESSIMISM,
         corridor_weight: float = CORRIDOR_WEIGHT,
         pickup_weight: float = PICKUP_WEIGHT,
+        race_softness: float | None = None,
         time_budget: float = TIME_BUDGET,
         max_rounds: int = MAX_ROUNDS,
     ):
@@ -389,6 +390,10 @@ class Search:
         self._pessimism = pessimism
         self._corridor_weight = corridor_weight
         self._pickup_weight = pickup_weight
+        # How sharply the race for the first digit reads (`game.chain`).
+        # None takes the module's own value; the knob is here so it can
+        # be A/B'd against it.
+        self._race_softness = race_softness
         self._time_budget = time_budget
         self._max_rounds = max_rounds
 
@@ -682,7 +687,8 @@ class Search:
         cells = max(position.board.height * position.board.width, 1)
         ahead = position.multiplier
         return (
-            self._food_weight * _food_value(position, reach, theirs, self._food_decay)
+            self._food_weight
+            * _food_value(position, reach, theirs, self._food_decay, self._race_softness)
             + self._pickup_weight * _multiplier_value(position, reach, theirs, self._food_decay)
             + self._territory_weight * _territory(reach, theirs) / cells * ahead
             + self._space_weight * _room(reach, fines) / cells * ahead
@@ -958,6 +964,7 @@ def _food_value(
     reach: dict[Cell, int],
     theirs: dict[Cell, int] | None,
     decay: float,
+    softness: float | None = None,
 ) -> float:
     """What the board's food is worth from here: the bites we are
     predicted to win in the race for the window, each discounted by how
@@ -976,7 +983,7 @@ def _food_value(
     """
     if not position.food:
         return 0.0
-    return _run_value(position, reach, theirs, decay) * position.multiplier
+    return _run_value(position, reach, theirs, decay, softness) * position.multiplier
 
 
 def _run_value(
@@ -984,10 +991,12 @@ def _run_value(
     reach: dict[Cell, int],
     theirs: dict[Cell, int] | None,
     decay: float,
+    softness: float | None = None,
 ) -> float:
     chain = best_chain(
         position.digits, position.wanted, reach, decay,
         their_reach=theirs, their_delay=position.their_delay, horizon=position.moves_left,
+        softness=softness,
     )
     return chain.value if chain else 0.0
 
