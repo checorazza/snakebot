@@ -93,7 +93,12 @@ from game.crash import (
 )
 from game.walls import MAX_WALL, shrunk
 from training.camper import CamperStrategy, make_dawdler, make_farmer, make_hoverer
-from training.tuning import with_budget, with_decay, with_pickup_weight
+from training.tuning import (
+    with_budget,
+    with_decay,
+    with_pickup_weight,
+    with_softness,
+)
 
 # Each dimension is drawn independently per match, so games are played on
 # tall boards, wide boards and square ones in the proportions the real
@@ -143,6 +148,8 @@ STRATEGIES = {
     "shallow": with_budget(0.12),  # the budget as v8 found it
     "patient": with_budget(0.5),
     "pickups-half": with_pickup_weight(0.69),
+    "pickups-double": with_pickup_weight(2.75),
+    "sharp-race": with_softness(0.7),  # the race as v7 read it
     "decay-flat": with_decay(0.95),
 }
 

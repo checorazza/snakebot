@@ -33,6 +33,19 @@ def with_pickup_weight(weight: float) -> Callable[[], TacticalStrategy]:
     )
 
 
+def with_softness(softness: float) -> Callable[[], TacticalStrategy]:
+    """The live bot reading the first digit's race at `softness`.
+
+    0.7 is what shipped through v7, fitted on 12-20 boards. On a v8 board
+    most races start four or more turns apart, where 0.7 has saturated
+    and the odds stop responding to a step nearer -- see the note on
+    `game.chain.RACE_SOFTNESS` for the calibration table.
+    """
+    return lambda: TacticalStrategy(
+        StrategySelector(search=Search(race_softness=softness))
+    )
+
+
 def with_decay(decay: float) -> Callable[[], TacticalStrategy]:
     """The live bot discounting the digit run at `decay` a step."""
     return lambda: TacticalStrategy(StrategySelector(search=Search(food_decay=decay)))
