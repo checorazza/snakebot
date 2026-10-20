@@ -675,6 +675,160 @@ jugada que tenga una es rechazar jugar.
 Si **todas** las respuestas del rival lo matan, la posición vale
 `KILL_SCORE = +1500`.
 
+### La búsqueda dejó de buscar, y no importó
+
+Una medición que vale la pena dejar escrita porque la hipótesis era buena y
+la respuesta fue que no.
+
+`TIME_BUDGET` no limita la búsqueda base de tres plies: limita cuántas rondas
+*extra* se agregan encima. Se fijó en 0,12 s cuando un turno costaba unos 12
+ms, explícitamente como un orden de magnitud más de lo que el bot necesitaba.
+En un tablero v8 de 20-30 por lado un turno cuesta **31 ms de promedio y 109
+ms en el percentil 99**, con lo cual la proyección que cuida la ronda
+siguiente (`ROUND_COST`) la rechaza siempre. Sobre 174 turnos reales:
+
+| Presupuesto | Promedio | p99 | Profundidad alcanzada |
+| --- | --- | --- | --- |
+| 0,12 s (el de siempre) | 31 ms | 110 ms | **base ×150**, +1 ×22, +2 ×2 |
+| 0,5 s | 204 ms | 378 ms | +1 ×163, +2 ×9, +3 ×2 |
+
+O sea que en el 86% de los turnos el bot juega la búsqueda base y nada más.
+Parecía el agujero: v8 triplicó el área del tablero y apagó el ahondamiento
+sin que nadie lo notara.
+
+**No gana.** `patient` (0,5 s) contra `shallow` (0,12 s), mismo código y sólo
+este número distinto, 30 partidas: **43,3%**, margen +252, comida 13,8 contra
+13,7 y pickups 7,0 contra 6,6. Las dos juegan casi igual y la profunda no está
+adelante.
+
+La lectura más probable es la que ya justifica `MAX_ROUNDS = 3`: la hoja se
+ajustó para juzgar posiciones a tres plies, y pedirle una docena de jugadas más
+allá le agrega error más rápido de lo que la profundidad le saca. En un tablero
+grande, con más futuro por delante, eso llega antes.
+
+Así que el presupuesto se queda en 0,12, y de paso no hay que adivinar cuál es
+el límite real del servidor —que sigue sin conocerse; en los seis logs v8 se
+mandaron 200 de 200 jugadas y ningún hueco de `remaining_moves` fue distinto
+de 2—.
+
+### Dónde se perdían las mordidas
+
+El hueco que quedó abierto la vuelta pasada —**mordidas 41 contra 59** en las
+cinco partidas del 17/10, todas derrotas contra `rivaluno`— resultó tener
+una respuesta bastante nítida, y no estaba donde se la buscaba.
+
+Lo que **no** era, medido antes de encontrarlo:
+
+| | Nosotros | Ellos |
+| --- | --- | --- |
+| Territorio disputado (mediana) | 50,4% | 49,6% |
+| Acercarse al dígito comestible | 70,3% | 70,0% |
+| Distancia al dígito (mediana) | 8 | 7 |
+| Puntos **por mordida** | 2663 | 2586 |
+
+O sea: el tablero está repartido en partes iguales, las dos serpientes
+persiguen el dígito con la misma insistencia, y cuando mordemos cobramos
+*más* que ellos. El multiplicador no era el problema y los pickups tampoco —
+todo el hueco de comida es **cuántas veces mordemos**.
+
+Cada dígito de la ventana es una carrera que gana uno solo. Partiendo las 99
+carreras por quién arranca más cerca:
+
+| Arrancamos | Carreras | Ganadas | |
+| --- | --- | --- | --- |
+| adelante | 39 | 33 | **85%** |
+| parejos | 3 | 2 | 67% |
+| atrás | 57 | 6 | **11%** |
+
+**Corremos bien.** 85% de conversión cuando arrancamos adelante es mejor de
+lo que haría falta. Lo que falla es que arrancamos atrás en 57 de 99.
+
+#### La carrera estaba leída con una regla de otro tablero
+
+`RACE_SOFTNESS` decide qué tan terminante es la diferencia de distancias. Era
+0,7, ajustado cuando un tablero medía 12 a 20 por lado. Contra las 99 carreras
+reales:
+
+| Ventaja de ellos | Carreras | Ganamos | Decía 0,7 |
+| --- | --- | --- | --- |
+| −4 | 32 | 3% | 0% |
+| −2 | 15 | 0% | 3% |
+| 0 | 3 | 67% | 33% |
+| +2 | 4 | 75% | 89% |
+| +4 | 28 | 86% | 99% |
+
+Demasiado confiada en las dos puntas, y las puntas son donde están las
+carreras: **60 de las 99 arrancaron con cuatro turnos o más de diferencia**.
+Ahí 0,7 ya saturó, y lo que eso significa se ve mejor preguntando qué compra
+un paso:
+
+| Ventaja | 0,7: odds | gana un paso | 2,5: odds | gana un paso |
+| --- | --- | --- | --- | --- |
+| −6 | 0,0% | **+0,0%** | 6,9% | +3,1% |
+| −4 | 0,2% | **+0,5%** | 14,2% | +5,6% |
+| 0 | 32,9% | +34,3% | 45,0% | +10,0% |
+| +4 | 99,3% | **+0,5%** | 80,2% | +5,6% |
+| +6 | 100,0% | **+0,0%** | 90,0% | +3,1% |
+
+Como `best_chain` mezcla `odds * gano + (1 − odds) * pierdo`, una `odds`
+saturada no aporta **ningún gradiente**: acercarse un paso al dígito no cambia
+el término, y el bot deja de distinguir la jugada que gana la carrera de la
+que no. En un tablero de 15x15 casi todas las carreras caían en la zona
+sensible del medio; en uno de 28x29 casi ninguna.
+
+2,5 es el ajuste por mínimos cuadrados sobre esas 99 carreras (Brier 0,115
+contra 0,130), y la forma que da es la que corresponde a un tablero grande:
+con tres a cinco copias de cada dígito, una pared, dos serpientes y
+cuatrocientas jugadas, cuatro turnos de ventaja valen seis a uno y no noventa
+y nueve a uno.
+
+#### Y sin embargo no cambia casi nada
+
+Hay que decirlo con todas las letras, porque el razonamiento de arriba es
+convincente y **el que lo escribió se pasó de confiado**: con 0,7 y con 2,5 el
+bot elige **la misma jugada el 97,6% de los turnos** reales. Sobre 170 turnos
+de los logs difieren en cuatro.
+
+El argumento del gradiente es cierto sobre el término de `odds` aislado y
+falso sobre la decisión. `odds` sólo pondera dos cadenas, `gano` y `pierdo`,
+y las dos suelen parecerse lo bastante como para que mover el peso rara vez
+dé vuelta cuál de las cuatro jugadas gana. El gradiente por el que el bot
+realmente se guía sale de otro lado: del descuento adentro de cada cadena, del
+territorio y del espacio.
+
+Así que el A/B contra `sharp-race` (0,7) da lo que tiene que dar, y eso no es
+ruido: es que casi no hay nada que medir.
+
+| Semilla | Partidas | Victorias | Margen | Comida | Pickups |
+| --- | --- | --- | --- | --- | --- |
+| 1000 | 40 | 42,5% | −1868 | 13,7 vs 13,8 | 6,7 vs 6,8 |
+| 2000 | 40 | 60,0% | +4231 | 14,6 vs 15,2 | 6,9 vs 6,4 |
+| 3000 | 40 | 57,5% | −1555 | 12,9 vs 14,0 | 6,8 vs 6,4 |
+| **promedio** | **120** | **53,3%** | **+269** | 13,7 vs 14,3 | 6,8 vs 6,5 |
+
+53,3% sobre 120 partidas está a dos tercios de un error estándar del 50%, y el
+margen promedio es cero. La comida incluso baja un poco en las tres semillas. Se deja 2,5 igual: 0,7 nunca
+se barrió, era un número elegido para un tablero que ya no existe, y éste está
+ajustado contra resultados reales. Pero es una corrección de calibración, **no
+el arreglo** que haga ganar partidas.
+
+### Lo que sigue abierto
+
+Arrancamos atrás en **57 de 99** carreras, y una carrera que arranca atrás se
+pierde el 89% de las veces. Con el territorio repartido 50/50 y las dos
+serpientes acercándose al dígito al mismo ritmo, la pregunta es qué decide la
+línea de largada — y la línea de largada de la carrera por el dígito N+1 se
+juega mientras se corre la N, porque las copias de N+1 ya están en el tablero
+desde cuatro mordidas antes.
+
+El modelo ya intenta eso: con `odds` baja, `best_chain` valúa sobre todo la
+rama `pierdo`, que es la que nos manda al dígito siguiente. Que igual
+arranquemos atrás el 58% de las veces quiere decir que no alcanza, o que las
+dos ramas tiran en direcciones distintas y llegamos tarde a las dos. Ahí hay
+que seguir, y conviene medirlo sobre la línea de largada —quién está más cerca
+del dígito N+1 en el momento en que cae el N— y no sobre el porcentaje de
+victorias, que a esta escala no distingue nada.
+
 ### Costo
 
 Unos 10 ms por turno de promedio y 20 ms en el peor caso sobre los tableros
