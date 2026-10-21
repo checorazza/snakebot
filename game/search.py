@@ -380,6 +380,7 @@ class Search:
         corridor_weight: float = CORRIDOR_WEIGHT,
         pickup_weight: float = PICKUP_WEIGHT,
         race_softness: float | None = None,
+        early_credit: float | None = None,
         time_budget: float = TIME_BUDGET,
         max_rounds: int = MAX_ROUNDS,
     ):
@@ -394,6 +395,9 @@ class Search:
         # None takes the module's own value; the knob is here so it can
         # be A/B'd against it.
         self._race_softness = race_softness
+        # See `game.chain.EARLY_ARRIVAL_CREDIT`: how much of the wait
+        # beside a not-yet-edible digit counts. Off by default.
+        self._early_credit = early_credit
         self._time_budget = time_budget
         self._max_rounds = max_rounds
 
@@ -688,7 +692,10 @@ class Search:
         ahead = position.multiplier
         return (
             self._food_weight
-            * _food_value(position, reach, theirs, self._food_decay, self._race_softness)
+            * _food_value(
+                position, reach, theirs, self._food_decay,
+                self._race_softness, self._early_credit,
+            )
             + self._pickup_weight * _multiplier_value(position, reach, theirs, self._food_decay)
             + self._territory_weight * _territory(reach, theirs) / cells * ahead
             + self._space_weight * _room(reach, fines) / cells * ahead
@@ -965,6 +972,7 @@ def _food_value(
     theirs: dict[Cell, int] | None,
     decay: float,
     softness: float | None = None,
+    early_credit: float | None = None,
 ) -> float:
     """What the board's food is worth from here: the bites we are
     predicted to win in the race for the window, each discounted by how
@@ -983,7 +991,9 @@ def _food_value(
     """
     if not position.food:
         return 0.0
-    return _run_value(position, reach, theirs, decay, softness) * position.multiplier
+    return _run_value(
+        position, reach, theirs, decay, softness, early_credit
+    ) * position.multiplier
 
 
 def _run_value(
@@ -992,11 +1002,12 @@ def _run_value(
     theirs: dict[Cell, int] | None,
     decay: float,
     softness: float | None = None,
+    early_credit: float | None = None,
 ) -> float:
     chain = best_chain(
         position.digits, position.wanted, reach, decay,
         their_reach=theirs, their_delay=position.their_delay, horizon=position.moves_left,
-        softness=softness,
+        softness=softness, early_credit=early_credit,
     )
     return chain.value if chain else 0.0
 
