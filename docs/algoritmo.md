@@ -812,6 +812,58 @@ se barrió, era un número elegido para un tablero que ya no existe, y éste est
 ajustado contra resultados reales. Pero es una corrección de calibración, **no
 el arreglo** que haga ganar partidas.
 
+### La línea de largada, y por qué no se arregla hedgeando
+
+Sobre 163 carreras en las ocho partidas v8 registradas, **una carrera se
+decide en la largada**: la que arrancamos más cerca la ganamos el 84% de las
+veces y la que arrancamos más lejos, el 10%. Arrancamos atrás en 88 de 163.
+El bot incluso rinde un poco por encima de sus largadas (71 ganadas contra 68
+largadas en ventaja), así que lo que hay que mover no es cómo corre sino desde
+dónde arranca.
+
+Y la largada de la carrera por el dígito N+1 se corre mientras se disputa el
+N, porque las copias de N+1 están en el tablero desde cuatro mordidas antes y
+no se mueven. Ahí hay una diferencia clara de conducta:
+
+| | Carreras | Nuestra distancia a N+1 | La de ellos |
+| --- | --- | --- | --- |
+| arrancamos adelante (ganamos 84%) | 68 | **+1,0** | **−2,0** |
+| arrancamos atrás (ganamos 10%) | 88 | −1,0 | +0,0 |
+
+**Ganar una carrera nos cuesta tres pasos de la siguiente; perder una nos gana
+uno.** Ellos se posicionan para el próximo dígito y nosotros no.
+
+La causa es exacta y es deliberada: `_Runner.earliest` tope la llegada en
+`max(llegada, comestible_desde + 1)`, así que acercarse a un dígito que
+todavía no es comestible **no cambia su valor en nada**. Eso es lo que
+`EARLY_ARRIVAL_CREDIT` devuelve, y ya se había medido bajo v5 con malos
+resultados (6,2 → 4,8 mordidas, muertes 19 → 32).
+
+Se volvió a medir bajo v8, porque las condiciones cambiaron —v6 puso de tres a
+cinco copias de cada dígito, así que ya no hay una celda única donde
+acampar— y da lo mismo:
+
+| Brazo | Semilla 1000 | Semilla 2000 | Promedio (80) | Comida |
+| --- | --- | --- | --- | --- |
+| crédito 0,10 | 45,0% | 62,5% | 53,8% | 13,8 vs 13,9 |
+| crédito 0,25 | 42,5% | 47,5% | **45,0%** | **13,3 vs 14,6** |
+
+El 0,10 es ruido y se sabía de antes de correrlo: cambia la jugada en el 4,5%
+de los turnos reales y sólo 2 de esas 9 diferencias van hacia el dígito
+siguiente. El 0,25 sí hace algo —cambia el 9,0% de las jugadas, la mitad hacia
+N+1— y lo que hace es **comer menos en las dos semillas**, que es exactamente
+la firma del fracaso de v5.
+
+La aritmética dice por qué no puede salir bien. El balde de "arrancamos
+adelante" tiene 11 mordidas de margen (68 carreras al 84%) y el de "arrancamos
+atrás" tiene 9 (88 al 10%). Hedgear mueve esfuerzo del primero al segundo:
+gastar una carrera del 84% para mejorar una del 10% es mal negocio con
+cualquier reglamento.
+
+`EARLY_ARRIVAL_CREDIT` queda en **0,0**. Lo que cambia respecto de antes es que
+ahora es una perilla medible con las dos mitades de la evidencia al lado, y no
+sólo una advertencia.
+
 ### Lo que sigue abierto
 
 Arrancamos atrás en **57 de 99** carreras, y una carrera que arranca atrás se
@@ -821,13 +873,17 @@ línea de largada — y la línea de largada de la carrera por el dígito N+1 se
 juega mientras se corre la N, porque las copias de N+1 ya están en el tablero
 desde cuatro mordidas antes.
 
-El modelo ya intenta eso: con `odds` baja, `best_chain` valúa sobre todo la
-rama `pierdo`, que es la que nos manda al dígito siguiente. Que igual
-arranquemos atrás el 58% de las veces quiere decir que no alcanza, o que las
-dos ramas tiran en direcciones distintas y llegamos tarde a las dos. Ahí hay
-que seguir, y conviene medirlo sobre la línea de largada —quién está más cerca
-del dígito N+1 en el momento en que cae el N— y no sobre el porcentaje de
-victorias, que a esta escala no distingue nada.
+Posicionarse para el dígito siguiente está medido y no sirve (ver arriba), y
+buscar más profundo tampoco. Lo que queda sin tocar es **qué copia** del
+dígito disputar: desde v6 hay de tres a cinco de cada uno y el modelo elige
+siempre la más cercana, sin preguntarse cuál podemos ganar. Es la única parte
+de la carrera que el bot no decide.
+
+Y una nota de método que vale para cualquiera de esas pruebas: con 40
+partidas por brazo el error estándar es de 8 puntos, más grande que todo lo
+que se midió acá. Antes de gastar una tanda conviene preguntar cuánto cambia
+la conducta —con el crédito 0,10 la respuesta era 4,5% de los turnos, y eso
+ya decía que la tanda no iba a distinguir nada—.
 
 ### Costo
 
