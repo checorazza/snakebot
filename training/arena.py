@@ -96,6 +96,7 @@ from training.camper import CamperStrategy, make_dawdler, make_farmer, make_hove
 from training.tuning import (
     with_budget,
     with_decay,
+    with_early_credit,
     with_pickup_weight,
     with_softness,
 )
@@ -150,6 +151,8 @@ STRATEGIES = {
     "pickups-half": with_pickup_weight(0.69),
     "pickups-double": with_pickup_weight(2.75),
     "sharp-race": with_softness(0.7),  # the race as v7 read it
+    "lookahead-10": with_early_credit(0.10),
+    "lookahead-25": with_early_credit(0.25),
     "decay-flat": with_decay(0.95),
 }
 

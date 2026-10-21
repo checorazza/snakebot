@@ -46,6 +46,21 @@ def with_softness(softness: float) -> Callable[[], TacticalStrategy]:
     )
 
 
+def with_early_credit(credit: float) -> Callable[[], TacticalStrategy]:
+    """The live bot handing back `credit` of the wait beside a digit that
+    is not yet edible -- the only thing that makes being nearer to the
+    *next* digit worth anything (`game.chain.EARLY_ARRIVAL_CREDIT`).
+
+    Ships at 0. Crediting half of it was measured under v5 and was a
+    disaster; the v8 logs say the other side of that trade costs us three
+    steps of the next race every time we win one. Both facts are in the
+    note on the constant.
+    """
+    return lambda: TacticalStrategy(
+        StrategySelector(search=Search(early_credit=credit))
+    )
+
+
 def with_decay(decay: float) -> Callable[[], TacticalStrategy]:
     """The live bot discounting the digit run at `decay` a step."""
     return lambda: TacticalStrategy(StrategySelector(search=Search(food_decay=decay)))
