@@ -6,7 +6,15 @@ one the opponent would not have got to first.
 """
 import unittest
 
-from game.chain import RACE_SOFTNESS, Chain, _Bite, _win_probability, best_chain
+from game.chain import (
+    EARLY_ARRIVAL_CREDIT,
+    RACE_SOFTNESS,
+    Chain,
+    _Bite,
+    _Runner,
+    _win_probability,
+    best_chain,
+)
 
 
 def _reach(*cells) -> dict:
@@ -260,6 +268,63 @@ class RaceSoftnessTest(unittest.TestCase):
         soft = self._odds(4, 2.5)
 
         self.assertNotAlmostEqual(sharp, soft)
+
+
+class EarlyArrivalCreditTest(unittest.TestCase):
+    """Being nearer to a digit that is not yet edible. Worth nothing as
+    shipped, which is the whole reason the bot does not position for the
+    next digit -- and a recorded failure when it was worth something.
+    See the note on `EARLY_ARRIVAL_CREDIT`."""
+
+    def _arrival(self, steps: int, edible_from: int, credit: float) -> float:
+        runner = _Runner({(0, steps): steps})
+        return runner.earliest([(0, steps)], edible_from, early_credit=credit).turn
+
+    def test_off_by_default(self):
+        self.assertEqual(EARLY_ARRIVAL_CREDIT, 0.0)
+
+    def test_with_it_off_arriving_early_is_worth_nothing(self):
+        # Two steps away and ten steps away land on the same turn, which
+        # is why stepping toward the next digit changes no value.
+        near = self._arrival(2, edible_from=20, credit=0.0)
+        far = self._arrival(10, edible_from=20, credit=0.0)
+
+        self.assertEqual(near, far)
+
+    def test_with_it_on_being_nearer_counts_for_something(self):
+        near = self._arrival(2, edible_from=20, credit=0.25)
+        far = self._arrival(10, edible_from=20, credit=0.25)
+
+        self.assertLess(near, far)
+
+    def test_but_only_a_fraction_of_the_wait(self):
+        # Eight steps of waiting handed back at a quarter is two turns,
+        # not eight: a nudge, not a magnet.
+        waited = self._arrival(2, edible_from=10, credit=0.25)
+
+        self.assertAlmostEqual(waited, 11 - 0.25 * 9)
+
+    def test_it_never_beats_actually_being_able_to_bite(self):
+        # A digit we can take now still reads sooner than one we would
+        # wait for, whatever the credit.
+        now = self._arrival(3, edible_from=0, credit=0.25)
+        later = self._arrival(1, edible_from=20, credit=0.25)
+
+        self.assertLess(now, later)
+
+    def test_arriving_after_it_is_edible_is_unaffected(self):
+        # No wait, nothing to hand back.
+        for credit in (0.0, 0.25, 1.0):
+            self.assertEqual(self._arrival(30, edible_from=5, credit=credit), 30)
+
+    def test_the_search_can_be_handed_one(self):
+        reach = _reach((0, 1), (0, 2))
+        digits = {(0, 1): 1, (0, 2): 2}
+        off = best_chain(digits, 1, reach, early_credit=0.0)
+        on = best_chain(digits, 1, reach, early_credit=0.25)
+
+        self.assertIsNotNone(off)
+        self.assertIsNotNone(on)
 
 
 class StallingOpponentTest(unittest.TestCase):

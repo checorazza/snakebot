@@ -107,16 +107,36 @@ DEFAULT_DECAY = 0.90
 RACE_SOFTNESS = 2.5
 
 # A bite we reach before it is edible is discounted by the turn we could
-# actually take it on, not by when we arrive beside it. Crediting the
-# early arrival instead -- so that standing two steps from the next digit
-# beats standing six from it while the opponent is still on their way to
-# the current one -- looks like the missing gradient and is a trap: it
-# sends the bot to wait beside the *next* digit and, against an opponent
-# who hesitates over the current one, both snakes then stand still. Over
-# 200 games against the frozen bot, crediting half the wait cut our bites
-# from 6.2 a game to 4.8 and raised our deaths from 19 to 32 (win rate
-# 62% to 52%); crediting all of it, 4.4 bites and 42 deaths. The digit in
-# front of us is the one to race for.
+# actually take it on, not by when we arrive beside it -- so stepping
+# nearer to a digit that is not yet edible changes its value by nothing
+# at all. `EARLY_ARRIVAL_CREDIT` is the fraction of that wait we hand
+# back, and it ships at zero.
+#
+# Zero because crediting it is a recorded failure, not an untried idea.
+# Over 200 games against the frozen bot, crediting half the wait cut our
+# bites from 6.2 a game to 4.8 and raised our deaths from 19 to 32 (win
+# rate 62% to 52%); crediting all of it, 4.4 bites and 42 deaths. It sends
+# the bot to wait beside the *next* digit, and against an opponent who
+# hesitates over the current one both snakes then stand still.
+#
+# What the v8 logs add is the cost of the other side of that trade, which
+# nobody had measured. Across 163 window races in the eight logged
+# matches, a race we start nearer we win 84% of the time and a race we
+# start further we win 10%: it is settled at the start line. And the
+# start line for digit N+1 is run while N is still being contested, since
+# N+1's copies have been on the board since four bites earlier and do not
+# move. The opponent plays that and we do not -- during races we went on
+# to win, they closed two steps on N+1 while we lost one; during races we
+# lost, we closed one and they held. Winning a race costs us three steps
+# of the next one.
+#
+# So the knob is here, measurable, and off. Turning it on is re-running
+# an experiment that failed under v5 rules; what has changed is that v6
+# put three to five copies of every digit on the board -- there is no
+# single cell left to camp -- and that the opponent this is losing to does
+# not hesitate. Neither of those makes it work. They only make it worth
+# measuring again, with `training.tuning.with_early_credit`.
+EARLY_ARRIVAL_CREDIT = 0.0
 
 # The discount stands for what else the time could earn -- digits the
 # opponent takes meanwhile, digits that appear nearer -- and while nobody
@@ -163,6 +183,7 @@ def best_chain(
     their_delay: int = 0,
     horizon: int | None = None,
     softness: float | None = None,
+    early_credit: float | None = None,
 ) -> Chain | None:
     """What the board's food is worth to us, or None when we can reach
     none of the five digits at all -- walled off behind a body.
@@ -186,7 +207,7 @@ def best_chain(
     reachable = _reachable(order, digits, reach)
     if not reachable:
         return None
-    standing = _Standing.at_the_start(reach, their_reach, their_delay)
+    standing = _Standing.at_the_start(reach, their_reach, their_delay, early_credit)
     odds = standing.first_digit_odds(_cells_of(digits, order[0]), softness)
     decay = _tempo_decay(DEFAULT_DECAY if decay is None else decay, their_delay)
     win = _race(order, digits, standing, decay, horizon, first_to_us=True)
@@ -210,7 +231,9 @@ class _Bite:
     """One snake's best shot at a digit: the turn it could bite on, and
     which copy of the digit."""
 
-    turn: int
+    # Fractional once `EARLY_ARRIVAL_CREDIT` is on: a wait handed back in
+    # part lands between two turns.
+    turn: float
     cell: Cell
 
 
@@ -225,26 +248,41 @@ class _Runner:
 
     reach: dict[Cell, int]
     spot: Cell | None = None
-    time: int = 0
+    time: float = 0
 
     def steps_to(self, cell: Cell) -> int | None:
         if cell not in self.reach:
             return None
         return self.reach[cell] if self.spot is None else _manhattan(self.spot, cell)
 
-    def earliest(self, cells: list[Cell], edible_from: int, delay: int = 0) -> _Bite | None:
+    def earliest(
+        self,
+        cells: list[Cell],
+        edible_from: int,
+        delay: int = 0,
+        early_credit: float | None = None,
+    ) -> _Bite | None:
         """The soonest this snake could bite one of `cells`, none of them
         edible before `edible_from` -- a snake that arrives early waits
         beside it -- and not before `delay` more turns of dawdling. None
-        if it can reach none."""
+        if it can reach none.
+
+        `early_credit` hands back that fraction of the wait, which is the
+        only thing that makes being nearer to a digit that is not yet
+        edible worth anything. See `EARLY_ARRIVAL_CREDIT`.
+        """
+        credit = EARLY_ARRIVAL_CREDIT if early_credit is None else early_credit
         bites = []
         for cell in cells:
             steps = self.steps_to(cell)
-            if steps is not None:
-                bites.append(_Bite(max(self.time + steps + delay, edible_from + 1), cell))
+            if steps is None:
+                continue
+            arrival = self.time + steps + delay
+            waiting = max(0, edible_from + 1 - arrival)
+            bites.append(_Bite(max(arrival, edible_from + 1) - credit * waiting, cell))
         return min(bites, key=lambda bite: bite.turn, default=None)
 
-    def having_eaten(self, cell: Cell, time: int) -> "_Runner":
+    def having_eaten(self, cell: Cell, time: float) -> "_Runner":
         return _Runner(self.reach, cell, time)
 
 
@@ -261,13 +299,21 @@ class _Standing:
     # carried through `after`, since a snake that has sat out one digit
     # is expected to sit out the next (see `best_chain`).
     their_delay: int = 0
+    # See `EARLY_ARRIVAL_CREDIT`; None takes the module's own value.
+    early_credit: float | None = None
 
     @classmethod
     def at_the_start(
-        cls, reach: dict[Cell, int], their_reach: dict[Cell, int] | None, their_delay: int = 0
+        cls,
+        reach: dict[Cell, int],
+        their_reach: dict[Cell, int] | None,
+        their_delay: int = 0,
+        early_credit: float | None = None,
     ) -> "_Standing":
         theirs = None if their_reach is None else _Runner(their_reach)
-        return cls(_Runner(reach), theirs, their_delay=their_delay)
+        return cls(
+            _Runner(reach), theirs, their_delay=their_delay, early_credit=early_credit
+        )
 
     def first_digit_odds(self, cells: list[Cell], softness: float | None = None) -> float:
         return _win_probability(*self._bites_for(cells), softness=softness)
@@ -286,13 +332,17 @@ class _Standing:
             ours, theirs = self.ours.having_eaten(bite.cell, bite.turn), self.theirs
         else:
             ours, theirs = self.ours, self.theirs.having_eaten(bite.cell, bite.turn)
-        return _Standing(ours, theirs, bite.turn, we_win, self.their_delay)
+        return _Standing(
+            ours, theirs, bite.turn, we_win, self.their_delay, self.early_credit
+        )
 
     def _bites_for(self, cells: list[Cell]) -> tuple[_Bite | None, _Bite | None]:
-        mine = self.ours.earliest(cells, self.edible_from)
+        mine = self.ours.earliest(cells, self.edible_from, early_credit=self.early_credit)
         if self.theirs is None:
             return mine, None
-        return mine, self.theirs.earliest(cells, self.edible_from, self.their_delay)
+        return mine, self.theirs.earliest(
+            cells, self.edible_from, self.their_delay, self.early_credit
+        )
 
 
 @dataclass(frozen=True)
