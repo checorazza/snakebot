@@ -72,6 +72,9 @@ class SafetyContext:
     # Not blocked -- walking in is perfectly legal, it just costs the
     # whole score -- and empty once the bombs expire (`game.bombs`).
     blast: frozenset[tuple[int, int]] = frozenset()
+    # Shot food (v9): `*` cells either snake may eat. Walkable, worth
+    # points, and contested by both of us -- see `game.shooting`.
+    shot_food: frozenset[tuple[int, int]] = frozenset()
 
     @property
     def lead(self) -> int:
@@ -218,6 +221,7 @@ class SafetyContext:
             tail_food=frozenset(board.tail_food_positions(state.side)),
             shed=frozenset(board.shed_tail_positions(state.side)),
             blast=blast_zone(board.bombs()) if still_armed(state.remaining_moves) else frozenset(),
+            shot_food=frozenset(board.shot_food_positions()),
         )
 
 
