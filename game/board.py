@@ -67,6 +67,12 @@ TAIL_FOOD_MARKERS = tuple(TAIL_FOOD.values())
 # working and nothing here needs to care; `game.bombs` has the rule.
 BOMB_MARKERS = ("💣", "🧨")  # big, small
 
+# Shot food (v9, 21 Oct 2026): what is left of a snake that was shot.
+# The old unnumbered `*` marker, back in a new job -- which is why old
+# logs still render: it was food then and it is food now. Unlike the
+# shed tail it carries no letter, because **either** snake may eat it.
+SHOT_FOOD_MARKER = "*"
+
 
 _OTHER_SIDE = {"A": "B", "B": "A"}
 
@@ -133,6 +139,15 @@ class Board:
         for `game.safety` and not for the board.
         """
         return {pos: self.at(*pos) for pos in self.find_all(*BOMB_MARKERS)}
+
+    def shot_food_positions(self) -> list[tuple[int, int]]:
+        """Every `*` on the board: the remains of a snake that was shot.
+
+        No side to it -- whoever gets there eats it (`game.shooting`) --
+        which is what separates it from the shed tail, and what makes it
+        a race rather than a gift.
+        """
+        return self.find_all(SHOT_FOOD_MARKER)
 
     def tail_food_positions(self, side: str) -> list[tuple[int, int]]:
         """The shed-tail cells `side` is allowed to eat, which are the
