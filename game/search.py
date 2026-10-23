@@ -68,6 +68,7 @@ from game.bodies import Body, order_body
 from game.chain import DEFAULT_DECAY, best_chain
 from game.bombs import blast_cost, blast_zone, triggered
 from game.crash import KEPT_CELLS, TAIL_FOOD_POINTS, crash_cost, tail_food_value
+from game.shooting import SHOT_FOOD_POINTS
 from game.board import Board
 from game.direction import Direction, step
 from game.safety import SafetyContext
@@ -235,6 +236,26 @@ ROUND_COST = 9.0
 # out, which it was never fitted for.
 MAX_ROUNDS = 3
 
+# Measurement switch: with this on, `best_move` plays the base search and
+# stops, without ever reading the clock.
+#
+# It exists because the clock makes the bot **non-deterministic**, and
+# that quietly poisoned every measurement taken against it. How deep a
+# turn gets depends on how long the previous passes happened to take,
+# which depends on what else the machine was doing -- so the same seed,
+# the same code and the same opponent play a different game each run.
+# Measured directly: three runs of arena seed 1001 scored A 37124, 32879
+# and 61023, winning the third. A "seed" was never a fixed game at all.
+#
+# Turning it on costs little and is honest about what it costs: across
+# 174 real v8 turns the search reached the base depth on 150 of them
+# anyway, and the one A/B of a bigger budget came back a flat 48.3% over
+# 120 games. So this is close to what the bot does in earnest, and unlike
+# the bot in earnest it does the same thing twice.
+#
+# `training.arena --fixed-depth` sets it. Live play leaves it off.
+FIXED_DEPTH = False
+
 _UNREACHABLE = float("inf")
 
 
@@ -253,6 +274,9 @@ class Position:
     # for them. Not in `blocked` -- both are walkable by both snakes.
     tail_food: frozenset[Cell] = frozenset()
     shed: frozenset[Cell] = frozenset()
+    # Shot food (v9): `*` either snake may eat. Unlike the shed tail
+    # there is no side to it, so it is a race and not a gift.
+    shot_food: frozenset[Cell] = frozenset()
     # Proximity bombs (v8) as (cell, marker) pairs -- the marker is what
     # says how far each reaches -- and the cells their reach covers,
     # carried alongside rather than recomputed because every leaf asks.
@@ -325,6 +349,7 @@ class Position:
             walls=context.walls,
             tail_food=context.tail_food,
             shed=context.shed,
+            shot_food=context.shot_food,
             bombs=tuple(sorted(context.board.bombs().items())) if context.blast else (),
             blast=context.blast,
             wanted=context.wanted if wanted is None else wanted,
@@ -436,6 +461,8 @@ class Search:
         moves = _worth_searching(context)
         started = time.monotonic()
         best = max(moves, key=lambda d: self._value(position, d, 0))
+        if FIXED_DEPTH:
+            return best
         for rounds in range(1, self._max_rounds + 1):
             elapsed = time.monotonic() - started
             if elapsed * ROUND_COST > self._time_budget:
@@ -488,13 +515,9 @@ class Search:
         """The move itself, before any bomb is accounted for."""
         mine, eaten = _stepped(position.mine, direction, position.digits)
         head = mine.head
-        if head in position.tail_food:
-            return float(TAIL_FOOD_POINTS * position.multiplier), position.replacing(
-                mine=position.mine.stepped(head, ate=True),
-                tail_food=position.tail_food - {head},
-            )
-        if head in position.shed:
-            return 0.0, position.replacing(mine=mine, shed=position.shed - {head})
+        scraps = self._our_scrap_step(position, head)
+        if scraps is not None:
+            return scraps
         if head in position.pickups:
             return float(MULTIPLIER_POINTS), position.replacing(
                 mine=mine,
@@ -583,6 +606,34 @@ class Search:
         """
         return self._our_best(position.replacing(walls=shrunk(position.walls)), rounds)
 
+    def _our_scrap_step(
+        self, position: Position, head: Cell
+    ) -> tuple[float, Position] | None:
+        """Our move onto something a snake left behind, or None if the
+        cell holds no such thing.
+
+        Three kinds and they are told apart only by which set the cell
+        is in. `*` is shot food, open to both of us (`game.shooting`).
+        The circled letter that is ours is their shed tail, open to us
+        alone. The other circled letter is what *we* shed: stepping on
+        it only wipes it, which is how it is denied to them
+        (`game.crash`).
+        """
+        if head in position.shot_food:
+            return float(SHOT_FOOD_POINTS * position.multiplier), position.replacing(
+                mine=position.mine.stepped(head, ate=True),
+                shot_food=position.shot_food - {head},
+            )
+        if head in position.tail_food:
+            return float(TAIL_FOOD_POINTS * position.multiplier), position.replacing(
+                mine=position.mine.stepped(head, ate=True),
+                tail_food=position.tail_food - {head},
+            )
+        if head in position.shed:
+            mine, _ = _stepped(position.mine, _towards(position.mine.head, head), position.digits)
+            return 0.0, position.replacing(mine=mine, shed=position.shed - {head})
+        return None
+
     def _their_tail_step(
         self, position: Position, theirs: Body, rounds: int
     ) -> float | None:
@@ -595,6 +646,16 @@ class Search:
         they deny it to us (`game.crash`).
         """
         head = theirs.head
+        if head in position.shot_food:
+            # Theirs to take as much as ours, and charged against us at
+            # what it pays them -- the same accounting as their bite.
+            taken = position.replacing(
+                theirs=position.theirs.stepped(head, ate=True),
+                shot_food=position.shot_food - {head},
+            )
+            return self._next_round(taken, rounds) - float(
+                SHOT_FOOD_POINTS * position.their_multiplier
+            )
         if head in position.shed:
             fed = position.replacing(
                 theirs=position.theirs.stepped(head, ate=True),
@@ -900,6 +961,12 @@ def _worth_searching(context: SafetyContext) -> list[Direction]:
     standing = context.non_crashing_moves
     clear = [d for d in standing if step(context.me.head, d) not in context.blast]
     return clear or standing
+
+
+def _towards(origin: Cell, cell: Cell) -> Direction:
+    """The direction stepping from `origin` onto the cell beside it."""
+    row, col = cell[0] - origin[0], cell[1] - origin[1]
+    return next(d for d in Direction if step((0, 0), d) == (row, col))
 
 
 def _crashes(board: Board, head: Cell, blocked: frozenset[Cell]) -> bool:
