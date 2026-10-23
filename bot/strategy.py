@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import random
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 
 from game.board import Board
 from game.direction import Direction, step
@@ -30,10 +31,30 @@ TERRITORY_WEIGHT = 0.3
 _UNREACHABLE = float("inf")
 
 
+@dataclass(frozen=True)
+class Play:
+    """What a turn can be: a direction, and whether to shoot along it
+    rather than move (`game.shooting`, v9).
+
+    A plain `Direction` is still what nearly everything returns and what
+    `choose_direction` means; `Play` exists so the one strategy that can
+    shoot has somewhere to say so without every other strategy, the
+    arena and a hundred tests having to learn a second action.
+    """
+
+    direction: Direction
+    shoot: bool = False
+
+
 class Strategy(ABC):
     @abstractmethod
     def choose_direction(self, state: TurnState) -> Direction:
         """Return the direction to move for the given turn state."""
+
+    def choose_play(self, state: TurnState) -> Play:
+        """The whole turn, which for everything but `bot.tactics` is the
+        move `choose_direction` already chose."""
+        return Play(self.choose_direction(state))
 
     def forget(self, game_id: str) -> None:
         """The game is over: drop whatever was being remembered about it.
