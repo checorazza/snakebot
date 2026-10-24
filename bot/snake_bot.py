@@ -82,14 +82,17 @@ class SnakeBot:
         state = TurnState.from_event_data(data)
         self._history.log_event(state.game_id, {"event": Event.YOUR_TURN, "data": data})
 
-        direction = self._strategy.choose_direction(state)
+        play = self._strategy.choose_play(state)
+        # Both actions carry the same payload; only the verb differs, and
+        # a shot leaves the snake where it is (`game.shooting`).
+        action = Action.SHOOT if play.shoot else Action.MOVE
         move = {
             "game_id": state.game_id,
             "turn_token": state.turn_token,
-            "direction": direction.value,
+            "direction": play.direction.value,
         }
-        self._history.log_action(state.game_id, {"action": Action.MOVE, "data": move})
-        await self._client.send(Action.MOVE, move)
+        self._history.log_action(state.game_id, {"action": action, "data": move})
+        await self._client.send(action, move)
 
     async def _on_game_over(self, data: dict) -> None:
         game_id = data.get("game_id")
