@@ -22,6 +22,7 @@ import random
 from abc import ABC, abstractmethod
 from typing import Callable
 
+from bot.strategy import Play
 from bot.strategy import Strategy as MoveStrategy
 from bot.strategy import (
     _best_survival_moves,
@@ -30,7 +31,9 @@ from bot.strategy import (
     _roomiest,
 )
 from game.analysis import GameAnalysis, analyze
+from game.bodies import order_body
 from game.crash import CrashLedger
+from game.shooting import SHOT_MARGIN, can_shoot, hit_cell, severed, shot_payoff
 from game.direction import Direction, step
 from game.hesitation import OpponentWatch
 from game.safety import SafetyContext
@@ -349,6 +352,46 @@ class StrategySelector:
         return analysis.can_reach_food and analysis.food_opportunity_score >= self.food_threshold
 
 
+def _best_shot(context: SafetyContext, multiplier: int, margin: int) -> Direction | None:
+    """The best shot on offer, if any of them clears `margin`.
+
+    Each direction is flown out to whatever stops it; one that hits
+    nothing is worth the 5000 and no more.
+    """
+    best, best_payoff = None, margin
+    for direction in Direction:
+        payoff = _shot_payoff_along(context, direction, multiplier)
+        if payoff is not None and payoff > best_payoff:
+            best, best_payoff = direction, payoff
+    return best
+
+
+def _shot_payoff_along(
+    context: SafetyContext, direction: Direction, multiplier: int
+) -> int | None:
+    """What shooting this way is worth, or None if it hits nothing.
+
+    The distances have to be measured on the board the shot *leaves*,
+    not the one it is fired from: the cells it cuts are their body now
+    and `*` a moment later, so walling them off -- which is what
+    `SafetyContext.blocked` does -- hides the whole prize and makes
+    every shot look like a flat -5000. Cut cells inside a blast zone
+    never become food at all and are dropped first (`game.bombs`).
+    """
+    theirs = context.opponent.occupied
+    hit = hit_cell(context.board, context.me.head, direction, context.walls, theirs)
+    if hit is None:
+        return None
+    body = order_body(context.opponent.head, theirs)
+    cut = tuple(c for c in severed(body.cells, hit) if c not in context.blast)
+    if not cut:
+        return None
+    freed = (context.blocked | context.blast) - set(cut)
+    reach = context.board.distances_from(context.me.head, freed)
+    their_reach = context.board.distances_from(context.opponent.head, freed)
+    return shot_payoff(cut, reach, their_reach, multiplier)
+
+
 def _behind(state: TurnState) -> bool:
     """Whether we trail on points -- see `game.hesitation` for why a
     standoff is only worth breaking then."""
@@ -376,12 +419,39 @@ class TacticalStrategy(MoveStrategy):
         selector: StrategySelector | None = None,
         watch: OpponentWatch | None = None,
         crashes: CrashLedger | None = None,
+        shot_margin: int = SHOT_MARGIN,
     ):
         self._selector = selector or StrategySelector()
         self._watch = watch or OpponentWatch()
         self._crashes = crashes or CrashLedger()
+        self._shot_margin = shot_margin
 
     def choose_direction(self, state: TurnState) -> Direction:
+        return self.choose_play(state).direction
+
+    def choose_play(self, state: TurnState) -> Play:
+        """The whole turn: a move, or a shot along the same direction.
+
+        The shot is asked about second and only wins on a clear margin,
+        because it is the one action here that spends points to make
+        points -- 5000 of them, hit or miss, for food the snake we cut is
+        standing next to (`game.shooting`).
+        """
+        direction = self._move_for(state)
+        shot = self._worth_shooting(state)
+        return Play(shot, shoot=True) if shot is not None else Play(direction)
+
+    def _worth_shooting(self, state: TurnState) -> Direction | None:
+        """The direction worth shooting along, or None -- which is nearly
+        always, and at a low multiplier always."""
+        if not can_shoot(state.my_score):
+            return None
+        context = SafetyContext.for_turn(state)
+        if context is None or context.opponent is None:
+            return None
+        return _best_shot(context, state.multiplier, self._shot_margin)
+
+    def _move_for(self, state: TurnState) -> Direction:
         watched = self._watch.observe(state.game_id, state.board, state.side, behind=_behind(state))
         state.their_delay = watched.their_delay
         counted = self._crashes.observe(state.game_id, state.board, state.side)
