@@ -17,4 +17,5 @@ class Event:
 class Action:
     ACCEPT_CHALLENGE = "accept_challenge"
     MOVE = "move"
+    SHOOT = "shoot"  # v9: in place of a move, see `game.shooting`
     CHALLENGE = "challenge"
