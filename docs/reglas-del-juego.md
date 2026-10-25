@@ -41,6 +41,9 @@ Llega como texto en el campo `board` de cada evento `your_turn`:
   [el ciclo de dígitos](#el-ciclo-de-dígitos) más abajo.
 - `'Ⓐ'`/`'Ⓑ'` comida de cola, desde v7: la letra del círculo dice quién puede
   comerla. Puede no haber ninguna.
+- `'*'` comida de disparo, desde v9: lo que queda de una serpiente a la que
+  le dispararon. **La come cualquiera de las dos**, que es lo que la distingue
+  de la cola.
 - `'💣'`/`'🧨'` bombas de proximidad, desde v8: **siempre 2 grandes y 5
   chicas**, hasta que desaparecen pasada la ronda 150.
 - `'X'` un *pickup* de multiplicador. **Siempre hay exactamente 2.**
@@ -189,6 +192,9 @@ Saber *qué* celda es la cola es más difícil de lo que parece; ver
 | Choques siguientes | −500 | no |
 | Que choque el rival | nada; se sueltan las celdas de su cola | — |
 | Comer comida de cola `Ⓐ`/`Ⓑ` | +100 | **sí** |
+| Comer comida de disparo `*` | +100 | **sí** |
+| Disparar (acierte o no) | −5000 | no |
+| Disparar con menos de 5000 | −500, no sale el tiro | no |
 | Que explote una bomba debajo nuestro | el puntaje pasa a 0 (−500 si ya era ≤ 0) | no |
 
 Hasta v6 morir movía el marcador 1500 puntos y terminaba la partida, y eso
@@ -301,6 +307,50 @@ que siguen. En Python `list(fila)` y `fila[i]` indexan por code point y no hay
 nada que hacer. Lo que sí hubo que arreglar es **escribir los logs en utf-8**:
 el default de Windows es cp1252, que no puede codificar ni `Ⓐ` ni `💣`, y la
 partida se perdía al guardarla en vez de guardarse.
+
+### v9: disparar
+
+Desde el **21/10/2026** un turno puede ser otra cosa: `{"action": "shoot",
+"data": {"direction": ...}}` en lugar de `move`. La serpiente **no se mueve** y
+el disparo sale de su cabeza en línea recta.
+
+- **Cuesta 5000 puntos, acierte o no**, y hacen falta al menos 5000 para
+  dispararlo. Con menos no sale y el turno es una acción inválida (−500).
+- Pasa por encima del cuerpo propio, de la comida, de las `X` y de las bombas
+  —no las detona— y **se frena** en el borde, en un `#` (las paredes son
+  cobertura) o en la primera celda del rival.
+- Un impacto **corta al rival desde la celda tocada hasta la cola**. Pegarle a
+  la cabeza lo deja con la cabeza sola. Nunca puede pegarle al que dispara.
+- Las celdas cortadas se vuelven `*` que **come cualquiera de los dos**, en
+  cualquier orden: +100 × el multiplicador del que come, y crece una celda. No
+  es parte del ciclo de dígitos y no se repone. Las que caen dentro de la zona
+  de una bomba directamente se esfuman.
+- **Al que le disparan no pierde un punto.** No es un choque: no le vacía el
+  marcador, no le cobra 500 y no le gasta el primer choque. Pierde largo y
+  nada más.
+
+#### Por qué casi nunca conviene
+
+La aritmética está en [`game/shooting.py`](../game/shooting.py) y es cruda. Un
+disparo se paga solo si ganamos la carrera por `5000 / (100 × multiplicador)`
+celdas:
+
+| Multiplicador | Celdas que hay que ganar |
+| --- | --- |
+| x1 | 50 |
+| x3 | 16,7 |
+| x7 | 7,1 |
+| x12 | 4,2 |
+
+A multiplicador bajo es imposible —son más celdas de las que tiene una
+serpiente—. Y lo que lo hunde incluso arriba es la geometría: **la comida que
+hace el disparo queda pegada al rival**, porque era su cuerpo. Cortar mucho
+obliga a pegarle cerca de la cabeza, y ahí su cabeza queda al lado del botín;
+pegarle lejos de la cabeza corta poco. `our_share` cuenta sólo las celdas a
+las que llegaríamos antes que él, y suele dar cero.
+
+Encima el turno se pierde, y estas partidas se deciden en la carrera por los
+dígitos.
 
 ## Muerte y choque
 

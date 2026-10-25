@@ -81,6 +81,45 @@ tactical vs greedy:  57.4%  213W-154L-33T  margin    +76  food 19.0 vs 18.5  dea
 - **deaths** son nuestras muertes contra las del rival. Cada una mueve 1500
   puntos, así que este número suele explicar los resultados raros.
 
+## El arena no era determinista
+
+Antes que cualquier otra cosa sobre cómo medir, esto, porque invalida en parte
+todo lo que se midió hasta el 22/10.
+
+**La misma semilla y el mismo código no jugaban la misma partida.** Tres
+corridas de la semilla 1001, sin cambiar una línea:
+
+```
+{'A': 37124, 'B': 58924}
+{'A': 32879, 'B': 59974}
+{'A': 61023, 'B': 33481}    <- acá A gana
+```
+
+La causa es `Search.best_move`: ahonda mientras el reloj se lo permita, así
+que **cuánto piensa depende de lo que esté haciendo la máquina**. Una pasada
+que tarda un milisegundo de más cambia la profundidad, la profundidad cambia
+la jugada, y a partir de ahí es otra partida. Una "semilla" fijaba el tablero
+y la comida, nunca el juego.
+
+Eso agrega una fuente de ruido *encima* del error de muestreo, y explica
+bastante de por qué los A/B de las últimas semanas salían cara o cruz entre
+semillas.
+
+El arreglo es `--fixed-depth`, que juega la búsqueda base y no mira el reloj:
+
+```bash
+python -m training.arena tactical pacifist --games 40 --seed 1000 --fixed-depth
+```
+
+Con eso la misma semilla da el mismo resultado, corrida tras corrida. Lo que
+cuesta es poco y está medido: en 174 turnos v8 reales la búsqueda llegaba a la
+profundidad base en 150 de ellos igual, y subir el presupuesto midió 48,3%
+sobre 120 partidas. O sea que es casi el mismo bot, y a diferencia del bot de
+verdad hace dos veces lo mismo.
+
+**Usarlo en todo A/B.** En vivo queda apagado: ahí el reloj es una ventaja, no
+un problema.
+
 ## Cómo medir sin engañarse
 
 Tres reglas que salieron de equivocarse.

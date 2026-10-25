@@ -24,6 +24,7 @@ main.py                        elige entre conectarse o reproducir un log
   │     safety.py              qué es seguro este turno (incl. celdas disputadas)
   │     crash.py               qué cuesta chocar, y qué se suelta al hacerlo
   │     bombs.py               alcance de las bombas y qué cuesta dispararlas
+  │     shooting.py            el disparo: qué corta, qué deja y qué cuesta
   │     bodies.py              orden cabeza-cola, y si ese orden es confiable
   │     search.py              búsqueda a tres plies + evaluación de posición
   │     analysis.py            qué TIPO de situación es este turno
