@@ -61,6 +61,13 @@ def with_early_credit(credit: float) -> Callable[[], TacticalStrategy]:
     )
 
 
+def with_shot_margin(margin: int) -> Callable[[], TacticalStrategy]:
+    """The live bot requiring `margin` points of expected gain before it
+    fires (`game.shooting.SHOT_MARGIN`). A margin no shot can reach is
+    the control: a bot that never shoots."""
+    return lambda: TacticalStrategy(shot_margin=margin)
+
+
 def with_decay(decay: float) -> Callable[[], TacticalStrategy]:
     """The live bot discounting the digit run at `decay` a step."""
     return lambda: TacticalStrategy(StrategySelector(search=Search(food_decay=decay)))

@@ -72,7 +72,17 @@ from game.sequence import (
     following,
     score_for,
 )
-from game.board import TAIL_FOOD
+from bot.strategy import Play
+from game.board import SHOT_FOOD_MARKER, TAIL_FOOD, Board
+from game.shooting import (
+    INVALID_ACTION,
+    SHOT_COST,
+    SHOT_FOOD_POINTS,
+    can_shoot,
+    hit_cell,
+    severed,
+)
+from game import search
 from game.state import TurnState
 from game.bombs import (
     BIG_BOMB,
@@ -98,12 +108,15 @@ from training.tuning import (
     with_decay,
     with_early_credit,
     with_pickup_weight,
+    with_shot_margin,
     with_softness,
 )
 
 # Each dimension is drawn independently per match, so games are played on
 # tall boards, wide boards and square ones in the proportions the real
 # server deals them.
+Cell = tuple[int, int]
+
 MIN_SIDE = 20  # v8, 14 Oct 2026: 12-20 before, grown to leave room round bombs
 MAX_SIDE = 30
 
@@ -153,6 +166,7 @@ STRATEGIES = {
     "sharp-race": with_softness(0.7),  # the race as v7 read it
     "lookahead-10": with_early_credit(0.10),
     "lookahead-25": with_early_credit(0.25),
+    "pacifist": with_shot_margin(10**9),  # never shoots, the control for v9
     "decay-flat": with_decay(0.95),
 }
 
@@ -182,6 +196,9 @@ class SnakeGame:
     # Digits taken. Length stopped being a proxy for this under v7: tail
     # food grows a snake without being a digit, and a crash shortens one.
     bites: dict[str, int] = field(default_factory=lambda: {"A": 0, "B": 0})
+    # `*` shot food (v9) and how many shots each side has fired.
+    shot_food: set[tuple[int, int]] = field(default_factory=set)
+    shots: dict[str, int] = field(default_factory=lambda: {"A": 0, "B": 0})
     # Both sides move before the wall shrinks, so the shrink is owed once
     # per round rather than once per move.
     _moved_this_round: int = 0
@@ -237,13 +254,18 @@ class SnakeGame:
 
     def _prizes(self) -> dict[tuple[int, int], str]:
         """Every non-snake marker on the board, by cell."""
-        return {
-            **{cell: str(digit) for cell, digit in self.food.items()},
-            **{cell: PICKUP_MARKER for cell in self.pickups},
-            **{cell: WALL_MARKER for cell in self.walls},
-            **{cell: TAIL_FOOD[owner] for cell, owner in self.tail_food.items()},
-            **self.bombs,
-        }
+        layers = (
+            {cell: str(digit) for cell, digit in self.food.items()},
+            dict.fromkeys(self.pickups, PICKUP_MARKER),
+            dict.fromkeys(self.walls, WALL_MARKER),
+            {cell: TAIL_FOOD[owner] for cell, owner in self.tail_food.items()},
+            dict.fromkeys(self.shot_food, SHOT_FOOD_MARKER),
+            self.bombs,
+        )
+        drawn: dict[Cell, str] = {}
+        for layer in layers:
+            drawn.update(layer)
+        return drawn
 
     def state_for(self, side: str) -> TurnState:
         return TurnState.from_event_data(
@@ -260,6 +282,44 @@ class SnakeGame:
                 "multiplier_2": self.multipliers["B"],
             }
         )
+
+    def play(self, side: str, play: Play) -> None:
+        """A whole turn: a move, or a shot along the same direction."""
+        if play.shoot:
+            self._shoot(side, play.direction)
+            self._round_passed()
+            return
+        self.apply(side, play.direction)
+
+    def _shoot(self, side: str, direction: Direction) -> None:
+        """v9: the snake stays put and pays `SHOT_COST`, hit or miss.
+
+        Below the cost the shot does not fire at all and the turn is a
+        rejected action; above it, whatever the shot reaches is cut from
+        there to the tail and becomes `*` either snake may eat. The one
+        shot at loses no points -- it is not a crash (`game.shooting`).
+        """
+        if not can_shoot(self.scores[side]):
+            self.scores[side] += INVALID_ACTION
+            return
+        self.scores[side] -= SHOT_COST
+        self.shots[side] += 1
+        hit = hit_cell(
+            Board.parse(self.render()),
+            self.bodies[side][0],
+            direction,
+            frozenset(self.walls),
+            frozenset(self.bodies[_OTHER[side]]),
+        )
+        if hit is not None:
+            self._cut(_OTHER[side], hit)
+
+    def _cut(self, side: str, hit: Cell) -> None:
+        """Take `side` apart from `hit` back, leaving `*` behind -- except
+        the cells inside a blast zone, which never become food at all."""
+        cut = set(severed(tuple(self.bodies[side]), hit))
+        self.bodies[side] = [c for c in self.bodies[side] if c not in cut]
+        self.shot_food.update(cut - blast_zone(self.bombs))
 
     def apply(self, side: str, direction: Direction) -> None:
         """Move `side` one step, or crash it if that step is illegal."""
@@ -337,8 +397,7 @@ class SnakeGame:
             self.pickups.discard(head)
             self._place_pickup()
             return
-        if head in self.tail_food:
-            self._take_tail_food(side, body, head)
+        if self._take_scraps(side, body, head):
             return
         eaten = self.food.get(head)
         self.bodies[side] = [head] + (body[:-1] if eaten is None else body)
@@ -361,6 +420,22 @@ class SnakeGame:
         self.food = {cell: d for cell, d in self.food.items() if d != eaten}
         self.wanted = after_eating(eaten, self.wanted)
         self._place_copies(following_n(self.wanted, FOOD_ON_BOARD - 1))
+
+    def _take_scraps(
+        self, side: str, body: list[Cell], head: Cell
+    ) -> bool:
+        """A step onto what some snake left behind, or False if the cell
+        holds none of it. `*` is open to either side; a shed tail only to
+        the one whose letter it carries."""
+        if head in self.shot_food:
+            self.shot_food.discard(head)
+            self.bodies[side] = [head] + body
+            self.scores[side] += SHOT_FOOD_POINTS * self.multipliers[side]
+            return True
+        if head in self.tail_food:
+            self._take_tail_food(side, body, head)
+            return True
+        return False
 
     def _take_tail_food(
         self, side: str, body: list[tuple[int, int]], head: tuple[int, int]
@@ -455,6 +530,7 @@ class SnakeGame:
             | self.pickups
             | self.walls
             | set(self.tail_food)
+            | self.shot_food
             | set(self.bombs)
         )
         return [
@@ -488,7 +564,7 @@ def play(strategies: dict[str, Strategy], seed: int) -> GameResult:
     game = SnakeGame(rng=random.Random(seed))
     side = "A"
     while game.remaining > 0 and game.dead is None:
-        game.apply(side, strategies[side].choose_direction(game.state_for(side)))
+        game.play(side, strategies[side].choose_play(game.state_for(side)))
         game.remaining -= 1
         side = _OTHER[side]
     return _result(game)
@@ -603,8 +679,16 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("second", choices=sorted(STRATEGIES), nargs="?", default="greedy")
     parser.add_argument("--games", type=int, default=100)
     parser.add_argument("--seed", type=int, default=1000)
+    parser.add_argument(
+        "--fixed-depth",
+        action="store_true",
+        help="play the base search only, so a seed is a fixed game "
+             "(see game.search.FIXED_DEPTH) -- use this for any A/B",
+    )
     args = parser.parse_args(argv)
 
+    if args.fixed_depth:
+        search.FIXED_DEPTH = True
     result = run_match(
         STRATEGIES[args.first], STRATEGIES[args.second], games=args.games, seed=args.seed
     )

@@ -4,6 +4,7 @@ import random
 import unittest
 from collections import Counter
 
+from bot.strategy import Strategy
 from game.crash import LOSS_FLOOR
 from game.direction import Direction
 from game.sequence import following, window_start
@@ -45,8 +46,11 @@ def _game(seed: int = 0, rows: int = 15, cols: int = 15, bombs: bool = False) ->
     return game
 
 
-class _Fixed:
-    """A strategy that plays a fixed cycle of moves, for scripted games."""
+class _Fixed(Strategy):
+    """A strategy that plays a fixed cycle of moves, for scripted games.
+
+    Inherits `Strategy` for `choose_play`, which is what `play` asks for
+    since v9 made a turn more than a direction."""
 
     def __init__(self, *moves: Direction):
         self._moves = list(moves)
@@ -417,7 +421,7 @@ class RunMatchTest(unittest.TestCase):
     def test_sides_are_swapped_every_other_game(self):
         seen = []
 
-        class Watcher:
+        class Watcher(Strategy):
             def choose_direction(self, state):
                 seen.append(state.side)
                 return Direction.LEFT  # kills whoever moves first, ending the game
