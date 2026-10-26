@@ -30,6 +30,7 @@ from game.bombs import blast_zone, still_armed
 from game.direction import Direction, step
 from game.sequence import FIRST_MULTIPLIER, FIRST_WANTED
 from game.snake import Snake, opponent_snake, own_snake
+from game.star import is_invincible
 from game.state import TurnState
 
 
@@ -75,6 +76,13 @@ class SafetyContext:
     # Shot food (v9): `*` cells either snake may eat. Walkable, worth
     # points, and contested by both of us -- see `game.shooting`.
     shot_food: frozenset[tuple[int, int]] = frozenset()
+    # Stars on the board, and the turns of invincibility each side has
+    # left (v10). The counters are load-bearing twice over: they decide
+    # which case the snakes are drawn in, and whether a crash costs
+    # anything at all (`game.star`).
+    stars: frozenset[tuple[int, int]] = frozenset()
+    invincible: int = 0
+    their_invincible: int = 0
 
     @property
     def lead(self) -> int:
@@ -86,6 +94,15 @@ class SafetyContext:
         """Directions that neither crash nor throw 500 points away. A
         multiplier pickup is never struck off: it is free points and a
         permanent raise, and neither is tail food we are allowed to eat.
+
+        While a star is in us none of this costs points at all
+        (`game.star`) -- a crash just leaves us standing and a wrong
+        digit is free -- but the filters stay, because a move that does
+        not move us is still a turn thrown away, and the turn is what
+        these matches are short of. The one exception is carved out
+        above: running into the opponent while invincible is not a
+        crash to be avoided but a free cut, and `ramming_moves` names
+        those separately rather than letting them hide in this list.
 
         Three costs, and they are not equal. A wrong digit is 500 and the
         move still happens. A blast zone is the whole score, and the move
@@ -131,6 +148,26 @@ class SafetyContext:
     def crashing_moves(self) -> list[Direction]:
         """The ones that do crash. Playable, when nothing else is."""
         return [d for d in Direction if self._crashes(d)]
+
+    @property
+    def untouchable(self) -> bool:
+        """Whether a star is still protecting us (`game.star`)."""
+        return is_invincible(self.invincible)
+
+    @property
+    def ramming_moves(self) -> list[Direction]:
+        """Moves that run into the opponent while we are invincible,
+        which cuts them like a shot and costs nothing.
+
+        Empty without a star: the same move is an ordinary crash then.
+        It works against an invincible rival too -- ramming is the only
+        thing that cuts one, since a shot at one stops dead.
+        """
+        if not self.untouchable or self.opponent is None:
+            return []
+        return [
+            d for d in Direction if step(self.me.head, d) in self.opponent.occupied
+        ]
 
     def _penalised(self, direction: Direction) -> bool:
         """Whether the move costs 500 or more without being a crash: a
@@ -196,10 +233,12 @@ class SafetyContext:
         already eliminated) -- callers fall back to an arbitrary
         direction in that case, same as before this was centralized."""
         board = state.board
-        me = own_snake(board, state.side)
+        me = own_snake(board, state.side, is_invincible(state.invincible))
         if me is None:
             return None
-        opponent = opponent_snake(board, state.side)
+        opponent = opponent_snake(
+            board, state.side, is_invincible(state.their_invincible)
+        )
         walls = frozenset(board.wall_positions())
         blocked = me.occupied | (opponent.occupied if opponent else frozenset()) | walls
         return cls(
@@ -222,6 +261,9 @@ class SafetyContext:
             shed=frozenset(board.shed_tail_positions(state.side)),
             blast=blast_zone(board.bombs()) if still_armed(state.remaining_moves) else frozenset(),
             shot_food=frozenset(board.shot_food_positions()),
+            stars=frozenset(board.star_positions()),
+            invincible=state.invincible,
+            their_invincible=state.their_invincible,
         )
 
 
