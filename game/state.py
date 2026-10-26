@@ -33,6 +33,12 @@ class TurnState:
     # rest cost 500. `bot.tactics` fills both in before anything reads them.
     crashed: int = 0
     their_crashed: int = 0
+    # Turns of star invincibility left on each side (v10). Straight from
+    # the payload, unlike the crash counts -- and load-bearing, because
+    # an invincible snake is drawn with its case inverted and `game.snake`
+    # cannot find its head without knowing.
+    invincible: int = 0
+    their_invincible: int = 0
 
     @property
     def wanted(self) -> int:
@@ -76,17 +82,28 @@ class TurnState:
 
     @classmethod
     def from_event_data(cls, data: dict) -> "TurnState":
+        side = data.get("side", "")
         return cls(
             game_id=data["game_id"],
             turn_token=data["turn_token"],
             board=board_from_event_data(data),
-            side=data.get("side", ""),
+            side=side,
             score_1=data.get("score_1", 0),
             score_2=data.get("score_2", 0),
             remaining_moves=data.get("remaining_moves", 0),
             multiplier_1=_multiplier(data, "multiplier_1"),
             multiplier_2=_multiplier(data, "multiplier_2"),
+            invincible=_turns_left(data, "invincible_1", "invincible_2", side),
+            their_invincible=_turns_left(data, "invincible_2", "invincible_1", side),
         )
+
+
+def _turns_left(data: dict, ours: str, theirs: str, side: str) -> int:
+    """One side's invincibility counter, defaulting to 0 for the payloads
+    that predate the rule -- every logged match so far -- so replaying one
+    still works."""
+    value = data.get(ours if side == "A" else theirs, 0)
+    return value if isinstance(value, int) and value > 0 else 0
 
 
 def _multiplier(data: dict, key: str) -> int:
