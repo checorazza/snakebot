@@ -73,6 +73,11 @@ BOMB_MARKERS = ("💣", "🧨")  # big, small
 # shed tail it carries no letter, because **either** snake may eat it.
 SHOT_FOOD_MARKER = "*"
 
+# The star (v10, 28 Oct 2026). U+2B50, inside the BMP like the circled
+# letters, and sent bare -- no U+FE0F variation selector -- so it is
+# always exactly one character and one column.
+STAR_MARKER = "⭐"
+
 
 _OTHER_SIDE = {"A": "B", "B": "A"}
 
@@ -139,6 +144,16 @@ class Board:
         for `game.safety` and not for the board.
         """
         return {pos: self.at(*pos) for pos in self.find_all(*BOMB_MARKERS)}
+
+    def star_positions(self) -> list[tuple[int, int]]:
+        """Every `⭐` on the board.
+
+        One at a time for most of the match, and ten at once in the last
+        hundred moves (`game.star`). Always worth having: it feeds, it
+        grows, and it buys fifty turns of not being punished for
+        anything.
+        """
+        return self.find_all(STAR_MARKER)
 
     def shot_food_positions(self) -> list[tuple[int, int]]:
         """Every `*` on the board: the remains of a snake that was shot.
