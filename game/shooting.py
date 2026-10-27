@@ -127,6 +127,17 @@ def hit_cell(
     return path[-1] if path and path[-1] in theirs else None
 
 
+def cuts(target_invincible: bool) -> bool:
+    """Whether a *shot* at a snake in this state cuts anything.
+
+    It does not if a star is in them: the shot stops where it hits and
+    takes nothing, and the shooter still pays the 5000 (`game.star`).
+    Ramming an invincible snake is the only thing that cuts one, and
+    that is a move rather than a shot.
+    """
+    return not target_invincible
+
+
 def severed(body: tuple[Cell, ...], hit: Cell) -> tuple[Cell, ...]:
     """The cells a hit on `hit` cuts away: that one and everything behind
     it, with `body` ordered head first.
