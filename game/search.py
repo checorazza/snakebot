@@ -69,6 +69,12 @@ from game.chain import DEFAULT_DECAY, best_chain
 from game.bombs import blast_cost, blast_zone, triggered
 from game.crash import KEPT_CELLS, TAIL_FOOD_POINTS, crash_cost, tail_food_value
 from game.shooting import SHOT_FOOD_POINTS
+from game.star import (
+    STAR_POINTS,
+    STAR_TURNS,
+    after_eating as star_restart,
+    is_invincible,
+)
 from game.board import Board
 from game.direction import Direction, step
 from game.safety import SafetyContext
@@ -208,6 +214,26 @@ CORRIDOR_WEIGHT = 40.0
 # (`_held_multiplier`): taking a pickup raises that term by exactly what
 # the approach term was promising, and since the approach is discounted
 # by distance while the holding is not, taking always beats waiting.
+# What a turn of star invincibility is worth, as a fraction of what a
+# crash would cost us right now (`game.crash`).
+#
+# Fifty turns in which nothing on the board can take a point: no crash
+# penalty, no score wipe, no tail shed, no fine for a wrong digit, and
+# bombs that go off without charging us (`game.star`). What that is
+# worth is what it saves, and what it saves is the crash we would
+# otherwise have had -- the logged rate is about one a side per two
+# hundred moves, which is where the denominator comes from.
+#
+# Priced this way a star is worth having and not worth crossing a board
+# for: at a score of 20,000 a turn of cover saves about 100 points and
+# the fifty of them about 5,000, against the 100 x multiplier the star
+# pays on the way in. `STAR_WEIGHT` scales the estimate, and the term
+# has the same two halves as the multiplier for the same reason -- an
+# approach term with nothing crediting the prize once taken is a promise
+# the bot collects forever without ever cashing it (see `TURNS_PER_BITE`).
+CRASHES_PER_MATCH = 200.0
+STAR_WEIGHT = 1.0
+
 TURNS_PER_BITE = 21.8
 AVERAGE_BITE_POINTS = 455.0
 PICKUP_WEIGHT = 1.374
@@ -277,6 +303,10 @@ class Position:
     # Shot food (v9): `*` either snake may eat. Unlike the shed tail
     # there is no side to it, so it is a race and not a gift.
     shot_food: frozenset[Cell] = frozenset()
+    # Stars, and the turns of invincibility each side has left (v10).
+    stars: frozenset[Cell] = frozenset()
+    invincible: int = 0
+    their_invincible: int = 0
     # Proximity bombs (v8) as (cell, marker) pairs -- the marker is what
     # says how far each reaches -- and the cells their reach covers,
     # carried alongside rather than recomputed because every leaf asks.
@@ -350,6 +380,9 @@ class Position:
             tail_food=context.tail_food,
             shed=context.shed,
             shot_food=context.shot_food,
+            stars=context.stars,
+            invincible=context.invincible,
+            their_invincible=context.their_invincible,
             bombs=tuple(sorted(context.board.bombs().items())) if context.blast else (),
             blast=context.blast,
             wanted=context.wanted if wanted is None else wanted,
@@ -404,6 +437,7 @@ class Search:
         pessimism: float = PESSIMISM,
         corridor_weight: float = CORRIDOR_WEIGHT,
         pickup_weight: float = PICKUP_WEIGHT,
+        star_weight: float = STAR_WEIGHT,
         race_softness: float | None = None,
         early_credit: float | None = None,
         time_budget: float = TIME_BUDGET,
@@ -416,6 +450,7 @@ class Search:
         self._pessimism = pessimism
         self._corridor_weight = corridor_weight
         self._pickup_weight = pickup_weight
+        self._star_weight = star_weight
         # How sharply the race for the first digit reads (`game.chain`).
         # None takes the module's own value; the knob is here so it can
         # be A/B'd against it.
@@ -619,6 +654,14 @@ class Search:
         it only wipes it, which is how it is denied to them
         (`game.crash`).
         """
+        if head in position.stars:
+            # Feeds like any loose food, and buys fifty turns in which
+            # nothing on this board can cost us a point (`game.star`).
+            return float(STAR_POINTS * position.multiplier), position.replacing(
+                mine=position.mine.stepped(head, ate=True),
+                stars=position.stars - {head},
+                invincible=star_restart(position.invincible),
+            )
         if head in position.shot_food:
             return float(SHOT_FOOD_POINTS * position.multiplier), position.replacing(
                 mine=position.mine.stepped(head, ate=True),
@@ -758,6 +801,7 @@ class Search:
                 self._race_softness, self._early_credit,
             )
             + self._pickup_weight * _multiplier_value(position, reach, theirs, self._food_decay)
+            + self._star_weight * _star_value(position, reach, theirs, self._food_decay)
             + self._territory_weight * _territory(reach, theirs) / cells * ahead
             + self._space_weight * _room(reach, fines) / cells * ahead
         )
@@ -996,6 +1040,11 @@ def _crash_score(position: Position) -> float:
     bite left, and that was most of the cost under v4. A crash forfeits
     one move and three cells of length. The game goes on.
     """
+    if is_invincible(position.invincible):
+        # A star makes a crash cost nothing but the turn: we stay where
+        # we were, keep the tail, and the scoreboard does not move
+        # (`game.star`). Still worth avoiding, still not worth fearing.
+        return -_turn_worth(position)
     lost = crash_cost(position.my_score, first=position.crashed == 0)
     fed = tail_food_value(_shed_cells(position.mine), position.their_multiplier)
     return -float(lost + fed)
@@ -1010,9 +1059,17 @@ def _their_crash_value(position: Position) -> float:
     """
     if position.theirs is None:
         return 0.0
+    if is_invincible(position.their_invincible):
+        return 0.0  # a star means their crash costs them nothing either
     lost = crash_cost(position.their_score, first=position.their_crashed == 0)
     fed = tail_food_value(_shed_cells(position.theirs), position.multiplier)
     return float(lost + fed)
+
+
+def _turn_worth(position: Position) -> float:
+    """What one turn is worth at our current rate of scoring -- the only
+    thing a crash costs an invincible snake."""
+    return AVERAGE_BITE_POINTS * position.multiplier / TURNS_PER_BITE
 
 
 def _shed_cells(body: Body | None) -> int:
@@ -1077,6 +1134,70 @@ def _run_value(
         softness=softness, early_credit=early_credit,
     )
     return chain.value if chain else 0.0
+
+
+def _star_value(
+    position: Position,
+    reach: dict[Cell, int],
+    theirs: dict[Cell, int] | None,
+    decay: float,
+) -> float:
+    """What the stars are worth here: the cover we already hold, plus the
+    nearest one we would reach first.
+
+    Two halves, like the multiplier term and for the same reason. The
+    held half is the same number on every leaf that does not take a
+    star, so it changes no ordinary decision -- but the move that *does*
+    take one raises it by the full fifty turns, which is what stops the
+    approach half being a promise the bot can stand beside forever.
+
+    One star is conceded, the one they reach sooner, on the same
+    reasoning as a pickup: a snake can only be in one place. In the
+    frenzy there are ten and conceding one costs nothing.
+    """
+    return _held_cover(position) + _nearest_star(position, reach, theirs, decay)
+
+
+def _held_cover(position: Position) -> float:
+    """What the turns of cover we are holding are worth, less theirs.
+
+    Theirs is subtracted because an invincible rival is not merely safe:
+    running into us cuts our tail for free, over and over, for as long
+    as it lasts (`game.star`). Their cover is our problem as much as
+    ours is theirs.
+    """
+    return _cover_value(position, position.invincible) - _cover_value(
+        position, position.their_invincible
+    )
+
+
+def _cover_value(position: Position, turns: int) -> float:
+    """What `turns` of immunity saves, at what a crash costs right now."""
+    exposure = crash_cost(position.my_score, first=position.crashed == 0)
+    return turns * exposure / CRASHES_PER_MATCH
+
+
+def _nearest_star(
+    position: Position,
+    reach: dict[Cell, int],
+    theirs: dict[Cell, int] | None,
+    decay: float,
+) -> float:
+    """The best star still going to be there when we arrive, discounted
+    by how far off it is."""
+    ours = [(cell, reach[cell]) for cell in position.stars if cell in reach]
+    claimed = _claimed_by_them(ours, theirs)
+    return max(
+        (_one_star(position, steps, decay) for cell, steps in ours if cell != claimed),
+        default=0.0,
+    )
+
+
+def _one_star(position: Position, steps: int, decay: float) -> float:
+    """A star `steps` away: what it pays on the way in, plus the cover it
+    would buy that we do not already hold."""
+    gained = _cover_value(position, STAR_TURNS) - _cover_value(position, position.invincible)
+    return (STAR_POINTS * position.multiplier + max(0.0, gained)) * decay ** steps
 
 
 def _multiplier_value(
