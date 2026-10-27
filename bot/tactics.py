@@ -33,7 +33,15 @@ from bot.strategy import (
 from game.analysis import GameAnalysis, analyze
 from game.bodies import order_body
 from game.crash import CrashLedger
-from game.shooting import SHOT_MARGIN, can_shoot, hit_cell, severed, shot_payoff
+from game.shooting import (
+    SHOT_MARGIN,
+    can_shoot,
+    cuts,
+    hit_cell,
+    severed,
+    shot_payoff,
+)
+from game.star import is_invincible
 from game.direction import Direction, step
 from game.hesitation import OpponentWatch
 from game.safety import SafetyContext
@@ -446,6 +454,8 @@ class TacticalStrategy(MoveStrategy):
         always, and at a low multiplier always."""
         if not can_shoot(state.my_score):
             return None
+        if not cuts(is_invincible(state.their_invincible)):
+            return None  # a shot at a star cuts nothing and still costs 5000
         context = SafetyContext.for_turn(state)
         if context is None or context.opponent is None:
             return None
