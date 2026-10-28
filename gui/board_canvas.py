@@ -10,6 +10,7 @@ import tkinter as tk
 from game.board import (
     FOOD_MARKERS,
     MULTIPLIER_MARKER,
+    STAR_MARKER,
     TAIL_FOOD,
     WALL_MARKER,
     Board,
@@ -38,6 +39,8 @@ COLOR_PICKUP_TEXT = "#ffffff"
 # Bombs, and the ground they cover. The zone is shaded rather than
 # outlined because that is the thing worth seeing: a bot steering round
 # an empty-looking cell is only legible once the cell is not empty-looking.
+COLOR_STAR = "#fdd835"
+COLOR_STAR_TEXT = "#4e342e"
 COLOR_BOMB = "#b71c1c"
 COLOR_BOMB_TEXT = "#ffffff"
 COLOR_BLAST = "#3a2326"
@@ -58,15 +61,20 @@ class BoardCanvas:
         self.widget = tk.Canvas(parent, background=COLOR_BACKGROUND, highlightthickness=0)
         self.widget.pack(fill="both", expand=True)
 
-    def draw(self, board: Board, side: str) -> None:
+    def draw(self, board: Board, side: str, turn: dict | None = None) -> None:
+        """Render the board. `turn` is the `your_turn` payload, which is
+        where the invincibility counters live -- without them an
+        inverted snake's head is drawn on the wrong cell, because the
+        case alone no longer says which is which (`game.snake`)."""
         canvas = self.widget
         canvas.delete("all")
 
         size = self._cell_size
         canvas.config(width=max(board.width, 1) * size, height=max(board.height, 1) * size)
 
-        me = own_snake(board, side) if side else None
-        opponent = opponent_snake(board, side) if side else None
+        mine, theirs = _invincibility(turn, side)
+        me = own_snake(board, side, mine) if side else None
+        opponent = opponent_snake(board, side, theirs) if side else None
 
         # The ground a bomb covers, so that a bot steering round an
         # apparently empty cell reads as deliberate rather than broken.
@@ -96,6 +104,21 @@ class BoardCanvas:
             )
 
 
+def _invincibility(turn: dict | None, side: str) -> tuple[bool, bool]:
+    """(ours, theirs) as booleans, read from a `your_turn` payload. Both
+    False without one, which is what every log before v10 looks like."""
+    keys = ("invincible_1", "invincible_2")
+    if side != "A":
+        keys = keys[::-1]
+    return tuple(_turns(turn, key) > 0 for key in keys)
+
+
+def _turns(turn: dict | None, key: str) -> int:
+    """One counter from a `your_turn` payload, 0 when it has none."""
+    value = (turn or {}).get(key, 0)
+    return value if isinstance(value, int) else 0
+
+
 def _cell_color(cell: str, pos: tuple[int, int], me, opponent, blast=frozenset()) -> str:
     prize = _prize_color(cell)
     if prize:
@@ -115,6 +138,7 @@ _PRIZE_COLORS = {
     TAIL_FOOD["A"]: COLOR_TAIL_FOOD_A,
     TAIL_FOOD["B"]: COLOR_TAIL_FOOD_B,
     **{marker: COLOR_BOMB for marker in BOMB_MARKERS},
+    STAR_MARKER: COLOR_STAR,
 }
 
 
@@ -135,6 +159,7 @@ _GLYPH_COLORS = {
     TAIL_FOOD["A"]: COLOR_TAIL_FOOD_TEXT,
     TAIL_FOOD["B"]: COLOR_TAIL_FOOD_TEXT,
     **{marker: COLOR_BOMB_TEXT for marker in BOMB_MARKERS},
+    STAR_MARKER: COLOR_STAR_TEXT,
 }
 
 
