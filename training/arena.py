@@ -73,9 +73,22 @@ from game.sequence import (
     score_for,
 )
 from bot.strategy import Play
-from game.board import SHOT_FOOD_MARKER, TAIL_FOOD, Board
+from game.board import SHOT_FOOD_MARKER, STAR_MARKER, TAIL_FOOD, Board
+from game.snake import markers
+from game.star import (
+    FIRST_STAR_ROUND,
+    FRENZY_STARS,
+    RESPAWN_ROUNDS,
+    STAR_POINTS,
+    after_a_turn,
+    after_eating as star_restart,
+    fair_cells,
+    in_frenzy,
+    is_invincible,
+)
 from game.shooting import (
     INVALID_ACTION,
+    cuts,
     SHOT_COST,
     SHOT_FOOD_POINTS,
     can_shoot,
@@ -199,6 +212,11 @@ class SnakeGame:
     # `*` shot food (v9) and how many shots each side has fired.
     shot_food: set[tuple[int, int]] = field(default_factory=set)
     shots: dict[str, int] = field(default_factory=lambda: {"A": 0, "B": 0})
+    # Stars and the turns of invincibility each side has left (v10).
+    stars: set[Cell] = field(default_factory=set)
+    invincible: dict[str, int] = field(default_factory=lambda: {"A": 0, "B": 0})
+    # Rounds until the next single star is due, once one has been eaten.
+    _star_due: int = FIRST_STAR_ROUND
     # Both sides move before the wall shrinks, so the shrink is owed once
     # per round rather than once per move.
     _moved_this_round: int = 0
@@ -260,6 +278,7 @@ class SnakeGame:
             dict.fromkeys(self.walls, WALL_MARKER),
             {cell: TAIL_FOOD[owner] for cell, owner in self.tail_food.items()},
             dict.fromkeys(self.shot_food, SHOT_FOOD_MARKER),
+            dict.fromkeys(self.stars, STAR_MARKER),
             self.bombs,
         )
         drawn: dict[Cell, str] = {}
@@ -280,11 +299,14 @@ class SnakeGame:
                 "board_size": self.board_size,
                 "multiplier_1": self.multipliers["A"],
                 "multiplier_2": self.multipliers["B"],
+                "invincible_1": self.invincible["A"],
+                "invincible_2": self.invincible["B"],
             }
         )
 
     def play(self, side: str, play: Play) -> None:
         """A whole turn: a move, or a shot along the same direction."""
+        self.invincible[side] = after_a_turn(self.invincible[side])
         if play.shoot:
             self._shoot(side, play.direction)
             self._round_passed()
@@ -311,7 +333,7 @@ class SnakeGame:
             frozenset(self.walls),
             frozenset(self.bodies[_OTHER[side]]),
         )
-        if hit is not None:
+        if hit is not None and cuts(is_invincible(self.invincible[_OTHER[side]])):
             self._cut(_OTHER[side], hit)
 
     def _cut(self, side: str, hit: Cell) -> None:
@@ -326,7 +348,10 @@ class SnakeGame:
         body = self.bodies[side]
         head = step(body[0], direction)
         if self._crashes(head):
-            self._crash(side)
+            if is_invincible(self.invincible[side]):
+                self._free_crash(side, head)
+            else:
+                self._crash(side)
         else:
             self._advance(side, body, head)
             self._check_bombs(side)
@@ -344,10 +369,23 @@ class SnakeGame:
         gone = triggered(self.bombs, self.bodies[side][0])
         if not gone:
             return
-        self.scores[side] = score_after_blast(self.scores[side])
+        if not is_invincible(self.invincible[side]):
+            self.scores[side] = score_after_blast(self.scores[side])
         for cell in gone:
             marker = self.bombs.pop(cell)
             self._place_bomb(marker)
+
+    def _free_crash(self, side: str, head: Cell) -> None:
+        """A crash with a star in us: we stay put and pay nothing.
+
+        Except against the rival, where staying put is the *point* --
+        running into them cuts them exactly as a shot would, for free,
+        and it is the only thing that cuts a rival who is invincible too
+        (`game.star`).
+        """
+        other = _OTHER[side]
+        if head in self.bodies[other]:
+            self._cut(other, head)
 
     def _crash(self, side: str) -> None:
         """v7: the snake stays put, sheds everything past its third cell
@@ -376,6 +414,52 @@ class SnakeGame:
             self._place_wall()
         if not still_armed(self.remaining):
             self.bombs.clear()  # v8: the end of the match is bomb-free
+        self._restock_stars()
+
+    def _restock_stars(self) -> None:
+        """Keep the board's stars to schedule (`game.star`).
+
+        One at a time, the first after `FIRST_STAR_ROUND` rounds and the
+        next `RESPAWN_ROUNDS` after an invincibility runs out -- and
+        none at all while a snake is still invincible. Then the frenzy:
+        from `FRENZY_FROM` moves left, ten at once, each replaced the
+        moment it is eaten.
+        """
+        if in_frenzy(self.remaining):
+            self._fill_frenzy()
+        elif any(is_invincible(turns) for turns in self.invincible.values()):
+            self.stars.clear()
+            self._star_due = RESPAWN_ROUNDS
+        elif not self.stars:
+            self._count_down_to_a_star()
+
+    def _fill_frenzy(self) -> None:
+        """Ten at a time, each replaced as soon as it is eaten."""
+        while len(self.stars) < FRENZY_STARS and self._place_star(anywhere=True):
+            pass
+
+    def _count_down_to_a_star(self) -> None:
+        self._star_due -= 1
+        if self._star_due <= 0:
+            self._place_star()
+
+    def _place_star(self, anywhere: bool = False) -> bool:
+        """Drop a star, equidistant from both heads unless the frenzy has
+        started -- then anywhere free. Never inside a blast zone."""
+        choices = self._star_cells(anywhere)
+        if not choices:
+            return False
+        self.stars.add(self.rng.choice(choices))
+        return True
+
+    def _star_cells(self, anywhere: bool) -> list[Cell]:
+        """Where a star may go: free, out of every blast zone, and -- for
+        a single star -- the same distance from both heads."""
+        unsafe = blast_zone(self.bombs)
+        free = [cell for cell in self._free_cells() if cell not in unsafe]
+        if anywhere:
+            return free
+        return fair_cells(free, (self.bodies["A"][0], self.bodies["B"][0]))
 
     def _crashes(self, head: tuple[int, int]) -> bool:
         """Off the board, into a body, or into the `#`. Since v7 the wall
@@ -388,6 +472,27 @@ class SnakeGame:
         )
 
     def _advance(self, side: str, body: list[tuple[int, int]], head: tuple[int, int]) -> None:
+        if self._take_prize(side, body, head):
+            return
+        eaten = self.food.get(head)
+        self.bodies[side] = [head] + (body[:-1] if eaten is None else body)
+        if eaten is None:
+            self.scores[side] += TURN_POINTS
+            return
+        self.scores[side] += self._digit_worth(side, eaten)
+        del self.food[head]
+        self._restock(side, eaten)
+
+    def _digit_worth(self, side: str, eaten: int) -> int:
+        """What a digit pays. A wrong one is free while a star is in us:
+        it still reappears elsewhere and still grows us, it just does not
+        cost the 500 (`game.star`)."""
+        if eaten != self.wanted and is_invincible(self.invincible[side]):
+            return 0
+        return score_for(eaten, self.wanted, self.multipliers[side])
+
+    def _take_prize(self, side: str, body: list[Cell], head: Cell) -> bool:
+        """A step onto a pickup or a star, or False for neither."""
         if head in self.pickups:
             # Flat points, one more step of multiplier, and no growth: a
             # pickup is not food. A replacement turns up the same turn.
@@ -396,17 +501,11 @@ class SnakeGame:
             self.multipliers[side] = after_pickup(self.multipliers[side])
             self.pickups.discard(head)
             self._place_pickup()
-            return
-        if self._take_scraps(side, body, head):
-            return
-        eaten = self.food.get(head)
-        self.bodies[side] = [head] + (body[:-1] if eaten is None else body)
-        if eaten is None:
-            self.scores[side] += TURN_POINTS
-            return
-        self.scores[side] += score_for(eaten, self.wanted, self.multipliers[side])
-        del self.food[head]
-        self._restock(side, eaten)
+            return True
+        if head in self.stars:
+            self._take_star(side, body, head)
+            return True
+        return self._take_scraps(side, body, head)
 
     def _restock(self, side: str, eaten: int) -> None:
         """What the board does once `eaten` has been taken off it."""
@@ -420,6 +519,13 @@ class SnakeGame:
         self.food = {cell: d for cell, d in self.food.items() if d != eaten}
         self.wanted = after_eating(eaten, self.wanted)
         self._place_copies(following_n(self.wanted, FOOD_ON_BOARD - 1))
+
+    def _take_star(self, side: str, body: list[Cell], head: Cell) -> None:
+        """Feeds like any loose food and restarts the fifty turns."""
+        self.stars.discard(head)
+        self.bodies[side] = [head] + body
+        self.scores[side] += STAR_POINTS * self.multipliers[side]
+        self.invincible[side] = star_restart(self.invincible[side])
 
     def _take_scraps(
         self, side: str, body: list[Cell], head: Cell
@@ -451,10 +557,11 @@ class SnakeGame:
         )
 
     def _draw_snake(self, grid: list[list[str]], side: str) -> None:
+        head_marker, body_marker = markers(side, is_invincible(self.invincible[side]))
         for row, col in self.bodies[side][1:]:
-            grid[row][col] = side.lower()
+            grid[row][col] = body_marker
         head_row, head_col = self.bodies[side][0]
-        grid[head_row][head_col] = side
+        grid[head_row][head_col] = head_marker
 
     def _place_copies(self, digit: int) -> None:
         """Drop `digit` on the board in v6's three-to-five copies, so no
@@ -531,6 +638,7 @@ class SnakeGame:
             | self.walls
             | set(self.tail_food)
             | self.shot_food
+            | self.stars
             | set(self.bombs)
         )
         return [

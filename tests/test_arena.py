@@ -616,7 +616,12 @@ class CamperTest(unittest.TestCase):
 
         self.assertIs(STRATEGIES["dawdler"], make_dawdler)
         # B circles a 2x3 block in its corner and stays out of the way.
+        # Stars off: the dawdler does not know what one is, and placing
+        # them draws from the same rng that lays out the digits, which
+        # moves the board under a fixture that counts on reaching one.
         game = _game(seed=3)
+        game.stars.clear()
+        game._star_due = 10**9
         dawdler = make_dawdler()
         circling = _Fixed(Direction.LEFT, Direction.LEFT, Direction.UP,
                           Direction.RIGHT, Direction.RIGHT, Direction.DOWN)
