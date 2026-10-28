@@ -43,6 +43,8 @@ Entre sus principales funcionalidades se encuentran:
 - Modelo de choque: desde v7 chocar no termina la partida, cuesta el puntaje
   la primera vez y le regala la cola al rival. Se evita por lo que cuesta, no
   porque mate.
+- Estrellas: 50 turnos en los que nada cuesta puntos, y en los que embestir al
+  rival lo corta gratis. Se reparten empatadas, así que son una carrera.
 - Bombas de proximidad: desde v8 hay zonas que vacían el puntaje sin tocarlas.
   Como nunca hay comida adentro, el bot las rodea en vez de negociarlas.
 - Inteligencia de juego

@@ -25,6 +25,7 @@ main.py                        elige entre conectarse o reproducir un log
   │     crash.py               qué cuesta chocar, y qué se suelta al hacerlo
   │     bombs.py               alcance de las bombas y qué cuesta dispararlas
   │     shooting.py            el disparo: qué corta, qué deja y qué cuesta
+  │     star.py                la estrella y los 50 turnos que compra
   │     bodies.py              orden cabeza-cola, y si ese orden es confiable
   │     search.py              búsqueda a tres plies + evaluación de posición
   │     analysis.py            qué TIPO de situación es este turno

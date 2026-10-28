@@ -120,6 +120,34 @@ verdad hace dos veces lo mismo.
 **Usarlo en todo A/B.** En vivo queda apagado: ahí el reloj es una ventaja, no
 un problema.
 
+## Medir en pares, no cara a cara
+
+El determinismo abre una forma de medir bastante mejor que el A/B de siempre,
+y conviene usarla antes de gastar una tanda de cuarenta partidas.
+
+Un A/B cara a cara —`tactical` contra `pacifist`— contesta "cuál de los dos
+gana", y eso mezcla el cambio con todo lo demás: el lado que toca, la semilla,
+y el hecho de que en una partida siempre gana alguien. El cambio de v9 midió
+55,0% en dos semillas seguidas, márgenes +2487 y +1453, y parecía una señal
+chiquita pero consistente.
+
+**No era el disparo.** Con `--fixed-depth`, la misma semilla jugada por el
+mismo bot da la misma partida, así que se puede correr *el mismo lado, la misma
+semilla, con y sin* la capacidad de disparar y comparar de a pares. Sobre 40
+partidas: **se disparó en 7 y el resultado cambió en 0**. El 55% era el marco,
+no el cambio.
+
+La diferencia entre las dos mediciones es que la pareada aísla: las partidas
+donde el cambio no se activa son idénticas y se cancelan solas, así que todo
+el poder estadístico se concentra en las que sí. Cuarenta partidas cara a cara
+tienen un error estándar de 8 puntos; cuarenta pareadas contestan exactamente
+cuántas dio vuelta.
+
+Receta: correr con `--fixed-depth`, fijar el lado y la semilla, jugar las dos
+configuraciones, y contar **en cuántas partidas cambió el ganador y para qué
+lado**. Si el cambio no activa nunca, se ve enseguida y no hay que interpretar
+un porcentaje.
+
 ## Cómo medir sin engañarse
 
 Tres reglas que salieron de equivocarse.

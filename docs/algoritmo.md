@@ -885,6 +885,39 @@ que se midió acá. Antes de gastar una tanda conviene preguntar cuánto cambia
 la conducta —con el crédito 0,10 la respuesta era 4,5% de los turnos, y eso
 ya decía que la tanda no iba a distinguir nada—.
 
+### La estrella se corre, no se espera
+
+Una `⭐` paga 100 × multiplicador al pisarla, igual que cualquier comida
+suelta, y eso es lo de menos. Lo que compra son **50 turnos en los que nada
+del tablero puede cobrarnos un punto** ([reglas-del-juego.md](reglas-del-juego.md#v10-la-estrella)):
+ni un choque, ni una bomba, ni un dígito equivocado.
+
+Tasarla sólo por los 100 sería la piedra con la que este archivo ya tropezó
+cuatro veces —un término que cobra el evento inmediato e ignora el futuro que
+decide—, así que `_star_value` tiene las mismas dos mitades que el
+multiplicador y por el mismo motivo:
+
+- **`_held_cover`** vale lo que ahorran los turnos que ya tenemos, y **resta
+  los de ellos**. Un rival invencible no es sólo intocable: embestirnos le
+  corta la cola a nuestra serpiente gratis, una y otra vez, mientras le dure.
+  Su cobertura es problema nuestro tanto como la nuestra es problema suyo.
+- **`_nearest_star`** tasa la estrella que alcancemos primero, descontada por
+  distancia, y **cede una sola** —la que ellos alcanzan antes—, por la misma
+  razón que con los pickups: una serpiente sólo puede estar en un lugar. En el
+  frenesí hay diez y ceder una no cuesta nada.
+
+Qué vale un turno de cobertura: lo que ahorra, y lo que ahorra es el choque
+que habríamos tenido. Los logs dan alrededor de **un choque por lado cada 200
+jugadas**, así que un turno vale `choque / 200` y los cincuenta valen
+`choque / 4`. Con 20.000 en el marcador eso es unos 5.000 puntos — vale la
+pena ir a buscarla y no vale la pena cruzar el tablero por ella, que es
+exactamente donde debería quedar.
+
+Y lo que cambia de fondo: con una estrella adentro, `_crash_score` pasa de
+cobrar el marcador entero a cobrar **un turno**. Durante cincuenta jugadas el
+bot deja de ser un animal que esquiva y puede meterse donde no entraría —
+incluso encima del rival, que es la única forma de cortar a uno invencible.
+
 ### Costo
 
 Unos 10 ms por turno de promedio y 20 ms en el peor caso sobre los tableros

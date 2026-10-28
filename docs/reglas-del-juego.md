@@ -41,6 +41,8 @@ Llega como texto en el campo `board` de cada evento `your_turn`:
   [el ciclo de dígitos](#el-ciclo-de-dígitos) más abajo.
 - `'Ⓐ'`/`'Ⓑ'` comida de cola, desde v7: la letra del círculo dice quién puede
   comerla. Puede no haber ninguna.
+- `'⭐'` la estrella, desde v10: una sola por vez, y diez a la vez en las
+  últimas 100 jugadas.
 - `'*'` comida de disparo, desde v9: lo que queda de una serpiente a la que
   le dispararon. **La come cualquiera de las dos**, que es lo que la distingue
   de la cola.
@@ -193,6 +195,8 @@ Saber *qué* celda es la cola es más difícil de lo que parece; ver
 | Que choque el rival | nada; se sueltan las celdas de su cola | — |
 | Comer comida de cola `Ⓐ`/`Ⓑ` | +100 | **sí** |
 | Comer comida de disparo `*` | +100 | **sí** |
+| Comer una `⭐` | +100, y 50 turnos de invencibilidad | **sí** |
+| Cualquier castigo, siendo invencible | 0 | — |
 | Disparar (acierte o no) | −5000 | no |
 | Disparar con menos de 5000 | −500, no sale el tiro | no |
 | Que explote una bomba debajo nuestro | el puntaje pasa a 0 (−500 si ya era ≤ 0) | no |
@@ -351,6 +355,82 @@ las que llegaríamos antes que él, y suele dar cero.
 
 Encima el turno se pierde, y estas partidas se deciden en la carrera por los
 dígitos.
+
+Medido: con `SHOT_MARGIN` en 2000 el bot dispara en **7 de 40** partidas, y en
+**ninguna de las 7** cambia el resultado (medición pareada con
+`--fixed-depth`, ver [entrenamiento.md](entrenamiento.md#medir-en-pares-no-cara-a-cara)).
+O sea que el umbral lo deja raro e inofensivo, que es lo que corresponde a una
+jugada cuyo costo es seguro y cuyo premio comparte con el rival. Queda
+encendido porque la cuenta de `shot_payoff` es correcta y sólo dispara cuando
+da claramente positiva, no porque se haya demostrado que gane nada.
+
+### v10: la estrella
+
+Desde el **28/10/2026** aparece de vez en cuando una `⭐`. Comerla —pisarla—
+paga como cualquier comida suelta (+100 × multiplicador, crece una celda,
+fuera del ciclo de dígitos) y deja a la serpiente **invencible por sus
+próximos 50 turnos**. Comer otra mientras dura **reinicia la cuenta en 50**, no
+la suma. El payload trae lo que queda en `invincible_1` / `invincible_2`, y
+**cada turno propio descuenta uno**, se haya gastado en moverse, disparar, una
+acción inválida o un timeout.
+
+#### La parte peligrosa: la serpiente se dibuja al revés
+
+Mientras es invencible, **la cabeza va en minúscula y el cuerpo en mayúscula**.
+La página lo dice con todas las letras: hay que encontrar la cabeza por la
+caja **y** por `invincible_N`, no por la caja sola.
+
+No falla ruidosamente. Leer una serpiente invertida a la vieja usanza devuelve
+una celda **del cuerpo** donde debería ir la cabeza —la primera en orden de
+lectura— y a partir de ahí toda distancia, toda jugada segura y todo chequeo
+de trampa se calcula desde una celda donde la cabeza no está. Por eso el flag
+viaja desde `game.state.TurnState` hasta [`game/snake.py`](../game/snake.py), y
+hay un test que fija justamente que el lector viejo elige mal.
+
+#### Lo que compra
+
+No son los puntos. Es que **nada cuesta nada**:
+
+- Chocar contra el borde, un `#` o el propio cuerpo deja a la serpiente donde
+  estaba y nada más: sin −500, sin vaciar el marcador, sin soltar la cola, y
+  **no gasta el primer choque** (el caro).
+- Las bombas explotan igual al acercarse, pero no cobran.
+- Un dígito equivocado no cuesta, y hace crecer igual.
+- Una acción inválida no cuesta. Diez timeouts siguen perdiendo la partida.
+- **Un disparo sigue costando 5000**: eso es gastar, no perder.
+
+Y una cosa más, que no es defensa: **embestir al rival lo corta como un
+disparo, gratis** — desde la celda tocada hasta la cola, y esas celdas quedan
+como `*` que come cualquiera. Nos quedamos en el lugar y el rival no pierde un
+punto. Funciona **incluso si el rival también es invencible**, y es la única
+forma de cortar a uno: un *disparo* contra un invencible se frena y no corta
+nada, y el que disparó igual paga los 5000.
+
+#### Dónde aparece, que es lo que decide quién la agarra
+
+Nunca hay más de una. La primera después de la ronda 20; mientras alguien es
+invencible no hay ninguna, y cuando se le acaban los 50 turnos la siguiente
+llega 20 rondas después. Se pone en una celda libre **a la misma distancia de
+las dos cabezas** (Manhattan, ignorando obstáculos), lo más cerca que el
+tablero permita, y nunca dentro de la zona de una bomba.
+
+O sea que **es una carrera empatada por construcción**: la gana el que se
+compromete primero, y el que duda regaló 50 turnos.
+
+Un detalle de aritmética que el código tuvo que resolver: el empate exacto
+**no siempre existe**. Una celda equidista de las dos cabezas sólo si
+`(fila + columna)` tiene la misma paridad en las dos, y la posición inicial a
+menudo no la tiene. `fair_cells` lee "lo más cerca que el tablero permita"
+como: primero el menor desequilibrio disponible, después la menor distancia.
+Con paridades iguales eso da el empate exacto; con las otras, un paso de
+ventaja, que es lo mínimo que el tablero ofrece.
+
+#### Frenesí
+
+Cuando `remaining_moves` llega a 100 —la misma jugada en que se van las
+bombas— el tablero se llena de **10 estrellas**, y cada una se repone apenas
+alguien la come, hasta el final. Las dos serpientes pueden ser invencibles a
+la vez, y **dos invencibles se cortan entre sí**.
 
 ## Muerte y choque
 
