@@ -6,3 +6,7 @@ __pycache__/
 history/__pycache__/
 client/__pycache__/
 bot/__pycache__/
+
+# entorno y cobertura
+.venv/
+.coverage
