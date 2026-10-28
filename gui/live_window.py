@@ -46,7 +46,7 @@ class LiveGameWindow:
             while True:
                 update = self._queue.get_nowait()
                 board = board_from_event_data(update.data)
-                self._canvas.draw(board, update.data.get("side", ""))
+                self._canvas.draw(board, update.data.get("side", ""), update.data)
                 self._status_var.set(format_status(update.event, update.data))
         except queue.Empty:
             pass
