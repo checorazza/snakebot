@@ -48,7 +48,7 @@ class ReplayWindow:
     def _render(self) -> None:
         event, data = self._turns[self._index]
         board = board_from_event_data(data)
-        self._canvas.draw(board, data.get("side", ""))
+        self._canvas.draw(board, data.get("side", ""), data)
         self._status_var.set(format_status(event, data))
         self._position_var.set(f"turn {self._index + 1}/{len(self._turns)}")
 
