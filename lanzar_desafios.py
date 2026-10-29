@@ -119,6 +119,8 @@ def run_challenges(session, csrf_token, bot1_value, bot2_value):
 
 
 def main():
+    if not MY_BOT_NAME or not TARGET_BOT_NAME:
+        raise RuntimeError("Definí MY_BOT_NAME y TARGET_BOT_NAME en el archivo .env")
     session = open_session()
     csrf_token, bot1_map, bot2_map = get_page_context(session)
 
