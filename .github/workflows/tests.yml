@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   unittest:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # latest no longer ships python 3.9
     strategy:
       fail-fast: false
       matrix:
