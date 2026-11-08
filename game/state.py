@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from game.board import Board, parse_size
+from game.cube import CubeView, is_cube, planes, view_from_event_data
 from game.sequence import FIRST_MULTIPLIER, wanted_from
 
 
@@ -39,6 +40,9 @@ class TurnState:
     # cannot find its head without knowing.
     invincible: int = 0
     their_invincible: int = 0
+    # The three visible planes of a v11 cube, None on a flat board. When it
+    # is set, `board` is only our own level and `bot.cube_strategy` decides.
+    cube: CubeView | None = None
 
     @property
     def wanted(self) -> int:
@@ -95,6 +99,7 @@ class TurnState:
             multiplier_2=_multiplier(data, "multiplier_2"),
             invincible=_turns_left(data, "invincible_1", "invincible_2", side),
             their_invincible=_turns_left(data, "invincible_2", "invincible_1", side),
+            cube=view_from_event_data(data),
         )
 
 
@@ -119,8 +124,10 @@ def board_from_event_data(data: dict) -> Board:
     The single way to build one from a payload, so nothing has to
     remember to pass the declared size along -- `gui` renders boards from
     the same payloads and would otherwise lose the padding that size
-    buys (see `game.board`).
+    buys (see `game.board`). A v11 payload has three; this is our level.
     """
+    if is_cube(data):
+        return planes(data)["board_z"]
     return Board.parse(data.get("board", ""), _declared_size(data))
 
 
