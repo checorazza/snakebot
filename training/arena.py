@@ -227,20 +227,31 @@ class SnakeGame:
     remaining: int = TOTAL_MOVES
     dead: str | None = None
 
+    # What `training.cube_arena` deals differently. Not annotated, so the
+    # dataclass leaves them alone.
+    COPIES = (MIN_COPIES, MAX_COPIES)
+    PICKUPS = PICKUPS_ON_BOARD
+    BOMBS = ((BIG_BOMB, BIG_BOMBS), (SMALL_BOMB, SMALL_BOMBS))
+    STARS_IN_FRENZY = FRENZY_STARS
+
     def __post_init__(self) -> None:
         self.rows = self.rows or self.rng.randint(MIN_SIDE, MAX_SIDE)
         self.cols = self.cols or self.rng.randint(MIN_SIDE, MAX_SIDE)
         self.bodies = _starting_bodies(self.rows, self.cols)
+        self._deal()
+
+    def _deal(self) -> None:
+        """Everything that is on the board before the first move."""
         for offset in range(FOOD_ON_BOARD):
             self._place_copies(following_n(FIRST_WANTED, offset))
-        for _ in range(PICKUPS_ON_BOARD):
+        for _ in range(self.PICKUPS):
             self._place_pickup()
         self._place_wall()
         self._deal_bombs()
 
     def _deal_bombs(self) -> None:
         """Two big and five small, as v8 deals them."""
-        for marker, count in ((BIG_BOMB, BIG_BOMBS), (SMALL_BOMB, SMALL_BOMBS)):
+        for marker, count in self.BOMBS:
             for _ in range(count):
                 self._place_bomb(marker)
 
@@ -291,17 +302,44 @@ class SnakeGame:
             {
                 "game_id": "arena",
                 "turn_token": "arena",
-                "board": self.render(),
                 "side": side,
                 "score_1": self.scores["A"],
                 "score_2": self.scores["B"],
                 "remaining_moves": self.remaining,
-                "board_size": self.board_size,
                 "multiplier_1": self.multipliers["A"],
                 "multiplier_2": self.multipliers["B"],
                 "invincible_1": self.invincible["A"],
                 "invincible_2": self.invincible["B"],
+                **self._board_fields(side),
             }
+        )
+
+    def _board_fields(self, side: str) -> dict:
+        """The part of the payload that draws the board for `side`."""
+        return {"board": self.render(), "board_size": self.board_size}
+
+    # The geometry, so a board with one more axis can swap it.
+
+    def _step(self, cell: Cell, direction: Direction) -> Cell:
+        return step(cell, direction)
+
+    def _blast_zone(self) -> frozenset[Cell]:
+        return blast_zone(self.bombs)
+
+    def _triggered(self, head: Cell) -> frozenset[Cell]:
+        return triggered(self.bombs, head)
+
+    def _shrink_wall(self) -> None:
+        self.walls = set(shrunk(frozenset(self.walls)))
+
+    def _shot_at(self, side: str, direction: Direction) -> Cell | None:
+        """The first cell of the other snake a shot would reach."""
+        return hit_cell(
+            Board.parse(self.render()),
+            self.bodies[side][0],
+            direction,
+            frozenset(self.walls),
+            frozenset(self.bodies[_OTHER[side]]),
         )
 
     def play(self, side: str, play: Play) -> None:
@@ -326,13 +364,7 @@ class SnakeGame:
             return
         self.scores[side] -= SHOT_COST
         self.shots[side] += 1
-        hit = hit_cell(
-            Board.parse(self.render()),
-            self.bodies[side][0],
-            direction,
-            frozenset(self.walls),
-            frozenset(self.bodies[_OTHER[side]]),
-        )
+        hit = self._shot_at(side, direction)
         if hit is not None and cuts(is_invincible(self.invincible[_OTHER[side]])):
             self._cut(_OTHER[side], hit)
 
@@ -341,12 +373,12 @@ class SnakeGame:
         the cells inside a blast zone, which never become food at all."""
         cut = set(severed(tuple(self.bodies[side]), hit))
         self.bodies[side] = [c for c in self.bodies[side] if c not in cut]
-        self.shot_food.update(cut - blast_zone(self.bombs))
+        self.shot_food.update(cut - self._blast_zone())
 
     def apply(self, side: str, direction: Direction) -> None:
         """Move `side` one step, or crash it if that step is illegal."""
         body = self.bodies[side]
-        head = step(body[0], direction)
+        head = self._step(body[0], direction)
         if self._crashes(head):
             if is_invincible(self.invincible[side]):
                 self._free_crash(side, head)
@@ -366,7 +398,7 @@ class SnakeGame:
         fired is replaced by one of the same size somewhere out of reach
         of either head.
         """
-        gone = triggered(self.bombs, self.bodies[side][0])
+        gone = self._triggered(self.bodies[side][0])
         if not gone:
             return
         if not is_invincible(self.invincible[side]):
@@ -409,7 +441,7 @@ class SnakeGame:
         if self._moved_this_round < len(SIDES):
             return
         self._moved_this_round = 0
-        self.walls = set(shrunk(frozenset(self.walls)))
+        self._shrink_wall()
         if not self.walls:
             self._place_wall()
         if not still_armed(self.remaining):
@@ -435,7 +467,7 @@ class SnakeGame:
 
     def _fill_frenzy(self) -> None:
         """Ten at a time, each replaced as soon as it is eaten."""
-        while len(self.stars) < FRENZY_STARS and self._place_star(anywhere=True):
+        while len(self.stars) < self.STARS_IN_FRENZY and self._place_star(anywhere=True):
             pass
 
     def _count_down_to_a_star(self) -> None:
@@ -455,7 +487,7 @@ class SnakeGame:
     def _star_cells(self, anywhere: bool) -> list[Cell]:
         """Where a star may go: free, out of every blast zone, and -- for
         a single star -- the same distance from both heads."""
-        unsafe = blast_zone(self.bombs)
+        unsafe = self._blast_zone()
         free = [cell for cell in self._free_cells() if cell not in unsafe]
         if anywhere:
             return free
@@ -566,7 +598,7 @@ class SnakeGame:
     def _place_copies(self, digit: int) -> None:
         """Drop `digit` on the board in v6's three-to-five copies, so no
         one can camp the only one."""
-        for _ in range(self.rng.randint(MIN_COPIES, MAX_COPIES)):
+        for _ in range(self.rng.randint(*self.COPIES)):
             self._place(digit)
 
     def _place(self, digit: int) -> None:
@@ -586,7 +618,7 @@ class SnakeGame:
         nothing edible is ever within reach of a bomb, which is what
         makes the zones free to avoid: there is never a reason to be in
         one."""
-        unsafe = blast_zone(self.bombs)
+        unsafe = self._blast_zone()
         return [cell for cell in self._free_cells() if cell not in unsafe]
 
     def _place_bomb(self, marker: str) -> None:
@@ -669,7 +701,11 @@ class GameResult:
 def play(strategies: dict[str, Strategy], seed: int) -> GameResult:
     """Play one full game. `strategies` maps "A"/"B" to the strategy
     controlling that side."""
-    game = SnakeGame(rng=random.Random(seed))
+    return play_out(SnakeGame(rng=random.Random(seed)), strategies)
+
+
+def play_out(game: SnakeGame, strategies: dict[str, Strategy]) -> GameResult:
+    """Play a game that has already been dealt to its end."""
     side = "A"
     while game.remaining > 0 and game.dead is None:
         game.play(side, strategies[side].choose_play(game.state_for(side)))
@@ -743,7 +779,7 @@ class MatchResult:
         )
 
 
-def run_match(make_a, make_b, games: int = 100, seed: int = 1000) -> MatchResult:
+def run_match(make_a, make_b, games: int = 100, seed: int = 1000, play_game=play) -> MatchResult:
     """Play `games` games between the two strategies, swapping sides every
     other game so neither one keeps A's first-move advantage."""
     result = MatchResult(games=games)
@@ -751,7 +787,7 @@ def run_match(make_a, make_b, games: int = 100, seed: int = 1000) -> MatchResult
         swapped = index % 2 == 1
         our_side = "B" if swapped else "A"
         strategies = _seat(make_a(), make_b(), our_side)
-        _record(result, play(strategies, seed + index), our_side)
+        _record(result, play_game(strategies, seed + index), our_side)
     return result
 
 
