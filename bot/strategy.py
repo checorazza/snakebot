@@ -10,6 +10,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
 from game.board import Board
+from game.cube import CubeDirection
 from game.direction import Direction, step
 from game.safety import SafetyContext
 from game.sequence import edible
@@ -42,7 +43,7 @@ class Play:
     arena and a hundred tests having to learn a second action.
     """
 
-    direction: Direction
+    direction: Direction | CubeDirection  # the second only on a v11 cube
     shoot: bool = False
 
 

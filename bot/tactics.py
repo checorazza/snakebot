@@ -22,6 +22,7 @@ import random
 from abc import ABC, abstractmethod
 from typing import Callable
 
+from bot.cube_strategy import CubeStrategy
 from bot.strategy import Play
 from bot.strategy import Strategy as MoveStrategy
 from bot.strategy import (
@@ -428,11 +429,13 @@ class TacticalStrategy(MoveStrategy):
         watch: OpponentWatch | None = None,
         crashes: CrashLedger | None = None,
         shot_margin: int = SHOT_MARGIN,
+        cube: CubeStrategy | None = None,
     ):
         self._selector = selector or StrategySelector()
         self._watch = watch or OpponentWatch()
         self._crashes = crashes or CrashLedger()
         self._shot_margin = shot_margin
+        self._cube = cube or CubeStrategy()
 
     def choose_direction(self, state: TurnState) -> Direction:
         return self.choose_play(state).direction
@@ -444,7 +447,12 @@ class TacticalStrategy(MoveStrategy):
         because it is the one action here that spends points to make
         points -- 5000 of them, hit or miss, for food the snake we cut is
         standing next to (`game.shooting`).
+
+        A v11 cube is another game to look at, and `bot.cube_strategy`
+        plays it from start to finish.
         """
+        if state.cube is not None:
+            return self._cube.choose_play(state)
         direction = self._move_for(state)
         shot = self._worth_shooting(state)
         return Play(shot, shoot=True) if shot is not None else Play(direction)
@@ -473,3 +481,4 @@ class TacticalStrategy(MoveStrategy):
     def forget(self, game_id: str) -> None:
         self._watch.forget(game_id)
         self._crashes.forget(game_id)
+        self._cube.forget(game_id)
