@@ -81,6 +81,19 @@ tactical vs greedy:  57.4%  213W-154L-33T  margin    +76  food 19.0 vs 18.5  dea
 - **deaths** son nuestras muertes contra las del rival. Cada una mueve 1500
   puntos, así que este número suele explicar los resultados raros.
 
+### La arena del cubo
+
+[`training/cube_arena.py`](../training/cube_arena.py) es la misma arena con las
+reglas de v11. Cada lado recibe sólo sus tres planos, como en el servidor.
+
+```bash
+python -m training.cube_arena cube amnesiac --games 20
+```
+
+Los rivales son `cube` con un cambio cada uno (`amnesiac`, `explorer`,
+`one-stop`) y `flat`, el bot plano que nunca cambia de nivel. No hay límite de
+tiempo de por medio, así que una semilla repite siempre la misma partida.
+
 ## El arena no era determinista
 
 Antes que cualquier otra cosa sobre cómo medir, esto, porque invalida en parte

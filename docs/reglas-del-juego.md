@@ -432,6 +432,37 @@ bombas— el tablero se llena de **10 estrellas**, y cada una se repone apenas
 alguien la come, hasta el final. Las dos serpientes pueden ser invencibles a
 la vez, y **dos invencibles se cortan entre sí**.
 
+### v11: el cubo
+
+Desde el 4 de noviembre de 2026 el tablero es un cubo fijo de **20×20×20**.
+Una celda es `(nivel, fila, columna)` y el nivel 0 es el de arriba. Todo lo
+anterior sigue valiendo, con un eje más:
+
+- Hay dos direcciones nuevas: `ascend` (un nivel menos) y `descend` (un nivel
+  más). También se puede disparar hacia ellas. Salir por cualquiera de las seis
+  caras es chocar.
+- **Sólo se ven tres planos**, los que pasan por nuestra cabeza:
+
+  | Campo | Qué muestra | Línea × carácter |
+  | --- | --- | --- |
+  | `board_z` | nuestro nivel, desde arriba | fila × columna |
+  | `board_y` | nuestra fila, de frente | nivel × columna |
+  | `board_x` | nuestra columna, de costado | nivel × fila |
+
+  `head` da la posición de la cabeza y `levels`, `rows` y `cols`, la medida.
+  Lo que no está en esos planos no viene en ningún campo.
+- Las paredes son placas cuadradas de lado impar, de 3 a 11, que pierden el
+  anillo exterior en cada ronda.
+- Las bombas alcanzan también a los niveles vecinos: 5×5×5 la grande, 3×3×3 la
+  chica. **Una puede explotar sin haber estado nunca a la vista.**
+- La estrella aparece a la misma distancia de las dos cabezas, en una celda que
+  ambas ven.
+- Cantidades: cada dígito 10 a 15 veces, 6 `X`, 6 `💣`, 15 `🧨` y 30 estrellas
+  en el frenesí.
+
+La lectura está en [`game/cube.py`](../game/cube.py). Cómo se juega, en
+[algoritmo.md](algoritmo.md#el-cubo-de-v11).
+
 ## Muerte y choque
 
 Una jugada es fatal si la cabeza termina fuera del tablero o sobre una celda
@@ -474,7 +505,8 @@ reconexión en [`client/websocket_client.py`](../client/websocket_client.py).
 | `move` | `game_id`, `turn_token`, `direction` |
 | `challenge` | `opponent`, `game` |
 
-`direction` es una de `up`, `down`, `left`, `right`.
+`direction` es una de `up`, `down`, `left`, `right` y, desde v11, `ascend` y
+`descend`.
 
 **No existe una acción para rechazar un desafío.** Lo único que se puede
 hacer es no responder: el rival ve que expira. Por eso el filtro de

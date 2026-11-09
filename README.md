@@ -26,6 +26,12 @@ quedarse sin salida. La decisión de cada turno pasa por tres etapas:
 3. **Búsqueda** (`game/search.py`): simula la jugada propia, la respuesta del rival y la
    continuación, y sigue profundizando mientras alcance el tiempo.
 
+Desde las reglas **v11** se juega en un cubo de 20×20×20 del que solo se ven tres planos.
+Ahí decide `bot/cube_strategy.py`, que recuerda lo que ya vio y calcula cuánto conviene
+cada una de las seis direcciones.
+
+![Los tres planos que recibe el bot en el cubo de v11](docs/img/cubo.svg)
+
 El bot también contempla estas reglas del juego:
 
 | Regla | Qué hace el bot |
@@ -37,6 +43,7 @@ El bot también contempla estas reglas del juego:
 | Bombas de proximidad | Rodea la zona de explosión |
 | Disparos | Dispara solo si la ganancia esperada supera el costo |
 | Estrella | Corre por ella cuando puede llegar primero |
+| Cubo 3D | Recuerda lo que quedó fuera de vista y evita zonas donde puede haber bombas |
 
 El detalle está en [El algoritmo](docs/algoritmo.md).
 
@@ -106,9 +113,10 @@ estrategias:
 
 ```bash
 python -m training.arena tactical greedy --games 200 --fixed-depth
+python -m training.cube_arena cube amnesiac --games 20
 ```
 
-Con `--fixed-depth`, una misma semilla repite siempre la misma partida. La guía de
+La segunda usa las reglas del cubo. Con `--fixed-depth`, una misma semilla repite siempre la misma partida. La guía de
 [Entrenamiento y medición](docs/entrenamiento.md) explica cómo comparar versiones sin
 confundir una racha con una mejora.
 

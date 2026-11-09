@@ -1026,3 +1026,48 @@ trabajo.
 Y el diagnóstico de fondo no era ése: la diferencia real en los logs no es el
 valor por mordisco (428 contra 465, un 8%) sino la **cantidad** de mordiscos
 (60 contra 72, un 20% menos). Rechazar dígitos come todavía menos seguido.
+
+## El cubo de v11
+
+En el cubo no corre la búsqueda a tres plies: supone que se ve todo el tablero,
+y ahora se ve cerca de una celda de cada siete. Cuando el payload trae un cubo,
+`bot.tactics` le pasa el turno entero a
+[`bot/cube_strategy.py`](../bot/cube_strategy.py), que hace tres cosas:
+
+1. **Recordar** ([`game/cube_memory.py`](../game/cube_memory.py)). Guarda lo que
+   vio y lo borra cuando vuelve a mirar y no está. Sigue su propio cuerpo jugada
+   a jugada, porque los planos no lo muestran entero, y deduce el dígito buscado
+   de lo que come cada uno. Las paredes y el rival se olvidan a los pocos turnos.
+2. **Medir caminos** ([`game/cube_paths.py`](../game/cube_paths.py)). Una sola
+   inundación da la distancia a cada celda y con qué jugadas se puede empezar.
+3. **Ponerle precio a cada una de las seis jugadas**: la mejor cadena de hasta
+   cuatro premios que empieza por ahí, menos lo que puede costar.
+
+En el costo entra algo nuevo: el **riesgo de una bomba que nunca vimos**. Cada
+celda desconocida al alcance suma una probabilidad chica de perder el puntaje.
+Lo ya visto no suma, y el entorno de cualquier comida tampoco, porque las
+reglas nunca ponen comida cerca de una bomba.
+
+### Lo que midió
+
+Contra variantes del mismo bot, en `training.cube_arena`:
+
+| Rival | Partidas | Ganadas | Margen por partida |
+| --- | --- | --- | --- |
+| `flat`, que sólo usa su nivel | 16 | 16 | +65956 |
+| `amnesiac`, sin memoria | 28 | 24 | +17276 |
+| `one-stop`, que planea un premio | 16 | 7 | +1126 |
+
+La memoria es lo que hace la diferencia. Planear cuatro premios en vez de uno no
+mostró ninguna, y tampoco cambiar el descuento por distancia o el valor de la
+`X`. Desviarse para ver planos nuevos ganó 28 de 68: no alcanza para decir que
+perjudica, pero tampoco hay motivo para hacerlo, así que quedó como desempate.
+
+Las filas `flat`, `one-stop` y 16 de las 28 de `amnesiac` se midieron cuando
+todavía se desviaba para explorar.
+
+### Lo que no hace
+
+No simula la respuesta del rival, que casi nunca está a la vista, ni intenta
+encerrarlo. Y todas estas mediciones son contra variantes propias: todavía no
+jugó en v11 contra otros bots.

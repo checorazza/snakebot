@@ -26,6 +26,12 @@ out of room. Each decision goes through three stages:
 3. **Search** (`game/search.py`): simulates our move, the opponent's reply and our
    follow-up, then keeps going deeper while time allows.
 
+Since rules **v11** the game is played in a 20×20×20 cube of which only three planes are
+visible. There `bot/cube_strategy.py` decides: it remembers what it has already seen and
+prices each of the six directions.
+
+![The three planes the bot receives in the v11 cube](docs/img/cubo.svg)
+
 The bot also handles these game rules:
 
 | Rule | What the bot does |
@@ -37,6 +43,7 @@ The bot also handles these game rules:
 | Proximity bombs | Steers around the blast zone |
 | Shooting | Fires only when the expected gain beats the cost |
 | Star | Races for it when it can get there first |
+| 3D cube | Remembers what is out of sight and avoids ground that may hide bombs |
 
 ## Requirements
 
@@ -86,9 +93,10 @@ each other:
 
 ```bash
 python -m training.arena tactical greedy --games 200 --fixed-depth
+python -m training.cube_arena cube amnesiac --games 20
 ```
 
-With `--fixed-depth`, the same seed always replays the same match.
+The second one uses the cube rules. With `--fixed-depth`, the same seed always replays the same match.
 
 ## Development
 

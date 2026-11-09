@@ -83,6 +83,13 @@ El tablero parseado más las dos operaciones que usa todo lo demás:
   alcanzable. Es lo que permite hablar de "está a 5 pasos" y no de distancia en
   línea recta, que se choca contra las paredes.
 
+### `game.cube.CubeView`
+
+Lo mismo para v11: los tres planos del payload convertidos en un solo mapa de
+`(nivel, fila, columna)` a marcador. `TurnState.cube` lo trae cuando el tablero
+es un cubo y vale `None` cuando es plano. La memoria entre turnos no está acá
+sino en `game.cube_memory`, y la guarda la estrategia, una por partida.
+
 ### `game.safety.SafetyContext`
 
 El punto de partida de cada decisión: nuestra serpiente, la del rival, las

@@ -21,6 +21,10 @@ recibe un tablero en texto —de medida variable, sorteada por partida— y
 responde con una dirección. Gana el que tenga más puntos cuando se agotan los
 300 movimientos.
 
+Desde **v11** el tablero es un cubo del que sólo se ven tres planos, y lo juega
+una estrategia aparte: ver [El cubo de v11](algoritmo.md#el-cubo-de-v11). Lo que
+sigue describe el juego en tablero plano.
+
 Dos reglas mandan sobre todo lo demás. Morir cuesta 1500 puntos de diferencia,
 así que buena parte de la lógica está construida alrededor de no hacerlo. Y
 desde las reglas **v4** hay un multiplicador de puntaje, permanente y por
