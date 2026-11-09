@@ -16,9 +16,18 @@ from game.board import (
     Board,
 )
 from game.bombs import BOMB_MARKERS, blast_zone
-from game.snake import opponent_snake, own_snake
+from game.cube import is_cube, planes
+from game.snake import Snake, markers, opponent_snake, own_snake
 
 CELL_SIZE = 24
+CUBE_CELL_SIZE = 16  # three 20x20 planes have to fit side by side
+LABEL_HEIGHT = 22
+PLANE_LABELS = {
+    "board_x": "x: our column, from the side",
+    "board_y": "y: our row, from the front",
+    "board_z": "z: our level, from above",
+}
+COLOR_LABEL = "#cfd8dc"
 
 COLOR_BACKGROUND = "#1e1e1e"
 COLOR_GRID = "#333333"
@@ -58,6 +67,7 @@ COLOR_OPPONENT_BODY = "#ef9a9a"
 class BoardCanvas:
     def __init__(self, parent: tk.Widget, cell_size: int = CELL_SIZE):
         self._cell_size = cell_size
+        self._size = cell_size
         self.widget = tk.Canvas(parent, background=COLOR_BACKGROUND, highlightthickness=0)
         self.widget.pack(fill="both", expand=True)
 
@@ -66,15 +76,37 @@ class BoardCanvas:
         where the invincibility counters live -- without them an
         inverted snake's head is drawn on the wrong cell, because the
         case alone no longer says which is which (`game.snake`)."""
+        self.widget.delete("all")
+        if turn and is_cube(turn):
+            self._draw_cube(side, turn)
+            return
+        self._size = self._cell_size
+        self._resize(max(board.width, 1), max(board.height, 1))
+        self._draw_board(board, side, turn)
+
+    def _resize(self, columns: int, lines: int, extra: int = 0) -> None:
+        self.widget.config(width=columns * self._size, height=lines * self._size + extra)
+
+    def _draw_cube(self, side: str, turn: dict) -> None:
+        """The three planes of a v11 turn side by side, each under its
+        name. They are three views of one position, not three boards."""
+        self._size = CUBE_CELL_SIZE
+        drawings = planes(turn)
+        width = sum(plane.width for plane in drawings.values()) + len(drawings) - 1
+        self._resize(width, max(plane.height for plane in drawings.values()), LABEL_HEIGHT)
+        left = 0
+        for name, plane in drawings.items():
+            self.widget.create_text(
+                left * self._size, LABEL_HEIGHT / 2, text=PLANE_LABELS[name], fill=COLOR_LABEL, anchor="w"
+            )
+            self._draw_board(plane, side, turn, left=left, top=LABEL_HEIGHT)
+            left += plane.width + 1
+
+    def _draw_board(self, board: Board, side: str, turn: dict | None, left: int = 0, top: int = 0) -> None:
         canvas = self.widget
-        canvas.delete("all")
-
-        size = self._cell_size
-        canvas.config(width=max(board.width, 1) * size, height=max(board.height, 1) * size)
-
         mine, theirs = _invincibility(turn, side)
         me = own_snake(board, side, mine) if side else None
-        opponent = opponent_snake(board, side, theirs) if side else None
+        opponent = _opponent(board, side, theirs) if side else None
 
         # The ground a bomb covers, so that a bot steering round an
         # apparently empty cell reads as deliberate rather than broken.
@@ -82,13 +114,13 @@ class BoardCanvas:
 
         for row in range(board.height):
             for col in range(board.width):
-                self._draw_cell(canvas, board, row, col, me, opponent, blast)
+                self._draw_cell(canvas, board, row, col, me, opponent, blast, (left, top))
 
     def _draw_cell(
-        self, canvas, board: Board, row: int, col: int, me, opponent, blast=frozenset()
+        self, canvas, board: Board, row: int, col: int, me, opponent, blast=frozenset(), origin=(0, 0)
     ) -> None:
-        size = self._cell_size
-        x0, y0 = col * size, row * size
+        size = self._size
+        x0, y0 = (origin[0] + col) * size, origin[1] + row * size
         x1, y1 = x0 + size, y0 + size
         cell = board.at(row, col)
         color = _cell_color(cell, (row, col), me, opponent, blast)
@@ -102,6 +134,16 @@ class BoardCanvas:
                 (x0 + x1) / 2, (y0 + y1) / 2, text=cell, fill=glyph,
                 font=("TkDefaultFont", max(size // 2, 6), "bold"),
             )
+
+
+def _opponent(board: Board, side: str, invincible: bool) -> Snake | None:
+    """The rival as this drawing shows it. A plane of the cube can cut
+    through their body and miss the head, and it still has to be drawn."""
+    whole = opponent_snake(board, side, invincible)
+    if whole is not None:
+        return whole
+    body = markers("B" if side == "A" else "A", invincible)[1]
+    return Snake(head=(-1, -1), occupied=set(board.find_all(body)))
 
 
 def _invincibility(turn: dict | None, side: str) -> tuple[bool, bool]:
