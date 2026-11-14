@@ -6,7 +6,7 @@ from io import StringIO
 from bot.strategy import Play
 from game.board import WALL_MARKER
 from game.cube import CubeDirection, chebyshev
-from training.cube_arena import CubeGame, _plate_cells, main
+from training.cube_arena import STRATEGIES, CubeGame, _opponents, _plate_cells, main, run_cube_match, run_split
 
 
 def deal(seed=1, **size) -> CubeGame:
@@ -103,6 +103,14 @@ class PlayTest(unittest.TestCase):
         game = bare()
         game.walls = {(10, 5, 5)}
         self.assertEqual(game.state_for("A").cube.cells[(10, 5, 5)], WALL_MARKER)
+
+    def test_splitting_a_match_does_not_change_it(self):
+        whole = run_cube_match("flat", "flat", 3, seed=5)
+        self.assertEqual(run_split("flat", "flat", 3, seed=5), whole)
+
+    def test_all_means_everyone_else(self):
+        self.assertEqual(set(_opponents("cube", "all")), set(STRATEGIES) - {"cube"})
+        self.assertEqual(_opponents("cube", "flat"), ["flat"])
 
     def test_a_whole_game_from_the_command_line(self):
         output = StringIO()
