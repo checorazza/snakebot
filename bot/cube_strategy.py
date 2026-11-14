@@ -78,7 +78,7 @@ class CubeStrategy(Strategy):
     def choose_play(self, state) -> Play:
         memory = self._memory_for(state)
         memory.observe(state)
-        turn = CubeTurn(state, memory, self._weights)
+        turn = self._look_at(state, memory)
         shot = turn.best_shot()
         play = Play(shot, shoot=True) if shot else Play(turn.best_move())
         # Neither a shot nor a bump while invincible counts as a crash.
@@ -87,6 +87,11 @@ class CubeStrategy(Strategy):
 
     def forget(self, game_id: str) -> None:
         self._memories.pop(game_id, None)
+
+    def _look_at(self, state, memory: CubeMemory) -> CubeTurn:
+        """The turn to decide. `training.cube_rivals` swaps it to get
+        players that want something else."""
+        return CubeTurn(state, memory, self._weights)
 
     def _memory_for(self, state) -> CubeMemory:
         memory = self._memories.setdefault(state.game_id, CubeMemory(state.side))
@@ -98,6 +103,9 @@ class CubeStrategy(Strategy):
 
 class CubeTurn:
     """One decision: the position as remembered, and the price of each move."""
+
+    # What a shot has to earn beyond its cost.
+    shot_margin = SHOT_MARGIN
 
     def __init__(self, state, memory: CubeMemory, weights: CubeWeights):
         self._state = state
@@ -115,7 +123,7 @@ class CubeTurn:
     def best_move(self) -> CubeDirection:
         gains = self._gains()
         worth = {
-            direction: gains[index] + self._glimpse(direction) - self._cost(direction)
+            direction: gains[index] + self._lure(direction) - self._cost(direction)
             for index, direction in enumerate(DIRECTIONS)
         }
         return max(worth, key=worth.get)
@@ -126,7 +134,7 @@ class CubeTurn:
             return None
         payoffs = {direction: self._scraps(self._line_of_fire(direction)) for direction in DIRECTIONS}
         best = max(payoffs, key=payoffs.get)
-        return best if payoffs[best] >= SHOT_COST + SHOT_MARGIN else None
+        return best if payoffs[best] >= SHOT_COST + self.shot_margin else None
 
     # -- what a move wins ----------------------------------------------
 
@@ -199,6 +207,10 @@ class CubeTurn:
         return self._weights.contested if theirs < self._paths.distance.get(cell, 0) else 1.0
 
     # -- what a move may reveal ----------------------------------------
+
+    def _lure(self, direction: CubeDirection) -> float:
+        """What draws us a certain way besides the prizes we know of."""
+        return self._glimpse(direction)
 
     def _glimpse(self, direction: CubeDirection) -> float:
         """Every step along an axis swaps one plane for the next one over.
