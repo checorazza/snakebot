@@ -90,9 +90,38 @@ reglas de v11. Cada lado recibe sólo sus tres planos, como en el servidor.
 python -m training.cube_arena cube amnesiac --games 20
 ```
 
-Los rivales son `cube` con un cambio cada uno (`amnesiac`, `explorer`,
-`one-stop`) y `flat`, el bot plano que nunca cambia de nivel. No hay límite de
-tiempo de por medio, así que una semilla repite siempre la misma partida.
+Hay dos clases de rival. Los **controles** dicen si una pieza sirve: `amnesiac`,
+`explorer` y `one-stop` son `cube` con un solo cambio, y `flat` es el bot plano
+que nunca cambia de nivel. Los de **otro estilo**, en
+[`training/cube_rivals.py`](../training/cube_rivals.py), dicen cómo le va contra
+alguien que quiere otra cosa:
+
+| Rival | Qué hace |
+| --- | --- |
+| `hunter` | Persigue la cabeza del otro y no le cede ningún premio |
+| `gunner` | Busca la línea de tiro y dispara mucho antes de que convenga |
+| `stargazer` | Deja lo que está haciendo por una estrella, e invencible embiste |
+
+Para jugar contra todos, repartiendo las partidas entre varios procesos:
+
+```bash
+python -m training.cube_arena cube all --games 20 --jobs 4
+```
+
+No hay límite de tiempo de por medio, así que una semilla repite siempre la
+misma partida, con uno o con varios procesos.
+
+El punto de partida, en 28 partidas contra cada uno (semilla 20000):
+
+| Rival | Ganadas | Margen por partida |
+| --- | --- | --- |
+| `hunter` | 17 | +5630 |
+| `gunner` | 19 | +13241 |
+| `stargazer` | 26 | +22719 |
+
+Con 28 partidas, 17 ganadas no alcanzan para decir que le gana a `hunter`. Los
+tres rivales comparten la memoria y los caminos del bot, así que un error que
+esté ahí lo tienen todos y estas partidas no lo muestran.
 
 ## El arena no era determinista
 
